@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "lbaton",
+  "description": "lbaton — head and worker AI sessions on LTS git worktrees, guided by your own knowledge base.",
+  "owner": { "name": "Led Salazar" },
+  "plugins": [
+    {
+      "name": "lbaton",
+      "description": "Skills (head, worker, setup-vault, critique-vault, sync-skills), hooks and a helper CLI that hand each task to a worker session in its own LTS worktree. Requires the lts binary (v3.3+) on PATH.",
+      "source": "./plugin",
+      "category": "development"
+    }
+  ]
+}

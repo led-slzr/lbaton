@@ -1,0 +1,782 @@
+#!/usr/bin/env bash
+# lbaton — deterministic helper for the lbaton skills and hooks.
+# Works on bash 3.2+ with only awk/sed/find/date. No other dependencies.
+#
+# The skills call this instead of improvising file edits, so that worker
+# notes, the head lock and skill links always have the same shape.
+
+set -u
+LBATON_VERSION="0.1.0"
+
+VAULT="${LBVAULT:-$HOME/lbvault}"
+L="$VAULT/lbaton"
+LOCK="$L/.head.lock"
+
+die()  { printf 'lbaton: %s\n' "$*" >&2; exit "${EXIT_CODE:-1}"; }
+note() { printf '%s\n' "$*" >&2; }
+now()  { date +"%Y-%m-%d %H:%M"; }
+
+expand_home() {
+  case "$1" in
+    "~")   printf '%s' "$HOME" ;;
+    "~/"*) printf '%s/%s' "$HOME" "${1#\~/}" ;;
+    *)     printf '%s' "$1" ;;
+  esac
+}
+
+# realpath that tolerates missing paths (macOS has no readlink -f)
+real() {
+  local p; p=$(expand_home "$1")
+  if [ -d "$p" ]; then (cd "$p" 2>/dev/null && pwd -P) || printf '%s' "$p"
+  elif [ -e "$p" ]; then printf '%s/%s' "$(cd "$(dirname "$p")" && pwd -P)" "$(basename "$p")"
+  else
+    local d b; d=$(dirname "$p"); b=$(basename "$p")
+    if [ -d "$d" ]; then printf '%s/%s' "$(cd "$d" && pwd -P)" "$b"; else printf '%s' "$p"; fi
+  fi
+}
+
+# ---------- frontmatter (flat "key: value" lines between the first two ---) ----------
+
+fm_get() { # file key
+  [ -f "$1" ] || return 0
+  awk -v key="$2" '
+    NR==1 { if ($0 != "---") exit; next }
+    $0 == "---" { exit }
+    { i = index($0, ":"); if (!i) next
+      k = substr($0, 1, i-1); gsub(/^[ \t]+|[ \t]+$/, "", k)
+      if (k == key) { v = substr($0, i+1); gsub(/^[ \t]+|[ \t\r]+$/, "", v)
+        if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v)-2)
+        print v; exit } }' "$1"
+}
+
+fm_keys() { # file → "key<TAB>value" lines
+  [ -f "$1" ] || return 0
+  awk '
+    NR==1 { if ($0 != "---") exit; next }
+    $0 == "---" { exit }
+    { i = index($0, ":"); if (!i) next
+      k = substr($0, 1, i-1); gsub(/^[ \t]+|[ \t]+$/, "", k)
+      v = substr($0, i+1); gsub(/^[ \t]+|[ \t\r]+$/, "", v)
+      if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v)-2)
+      if (k != "") print k "\t" v }' "$1"
+}
+
+fm_set() { # file key value  (adds the key when missing; adds frontmatter when missing)
+  local f="$1" k="$2" v="$3" tmp
+  case "$v" in *$'\n'*) die "value for $k must be a single line" ;; esac
+  tmp=$(mktemp "${TMPDIR:-/tmp}/lbaton.XXXXXX") || die "mktemp failed"
+  LB_VAL="$v" awk -v key="$k" '
+    BEGIN { val = ENVIRON["LB_VAL"] }
+    NR==1 && $0 != "---" { print "---"; print key ": " val; print "---"; print; nofm=1; next }
+    nofm { print; next }
+    NR==1 { print; infm=1; next }
+    infm && $0 == "---" { if (!done) print key ": " val; infm=0; print; next }
+    infm { i = index($0, ":"); k = substr($0, 1, i-1); gsub(/^[ \t]+|[ \t]+$/, "", k)
+           if (i && k == key) { print key ": " val; done=1; next } }
+    { print }
+    END { if (NR == 0) { print "---"; print key ": " val; print "---" } }' "$f" > "$tmp" && cat "$tmp" > "$f"
+  rm -f "$tmp"
+}
+
+json_esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g'; }
+
+# ---------- vault ----------
+
+vault_ready() { [ -d "$L/fields" ] && ls "$L/fields"/*.md >/dev/null 2>&1; }
+
+need_vault() {
+  [ -d "$VAULT" ] || EXIT_CODE=3 die "no vault at $VAULT — run the setup-vault skill"
+  vault_ready     || EXIT_CODE=3 die "vault at $VAULT is not set up for lbaton (no lbaton/fields/*.md) — run the setup-vault skill"
+}
+
+cmd_vault() {
+  local state="missing" nf=0 nw=0 ns=0
+  if [ -d "$VAULT" ]; then state="not-set-up"; fi
+  if vault_ready; then state="ready"; fi
+  [ -d "$L/fields" ]  && nf=$(find "$L/fields"  -maxdepth 1 -name '*.md' | wc -l | tr -d ' ')
+  [ -d "$L/workers" ] && nw=$(find "$L/workers" -maxdepth 1 -name '*.md' | wc -l | tr -d ' ')
+  [ -d "$L/skills" ]  && ns=$(find "$L/skills"  -mindepth 2 -maxdepth 2 -name SKILL.md | wc -l | tr -d ' ')
+  printf 'vault: %s\nstate: %s\nfields: %s\nworkers: %s\ncustom_skills: %s\n' "$VAULT" "$state" "$nf" "$nw" "$ns"
+  [ "$state" = "ready" ] || return 3
+}
+
+cmd_init() {
+  mkdir -p "$L/fields" "$L/workers/archive" "$L/skills" || die "cannot create $L"
+  if [ ! -f "$L/config.md" ]; then
+    cat > "$L/config.md" <<'EOF'
+---
+gate_mode: ask
+head_stale_hours: 8
+ai_first_args: --session-id {session} -n {name} --permission-mode {mode} /lbaton:worker
+ai_resume_args: --resume {session} --permission-mode {mode}
+ai_nudge_prompt: Head added a request to your Inbox. Read your worker note and handle it.
+---
+Settings for lbaton. Edit the values above; the notes below are for you.
+
+- `gate_mode`: what happens when a head or worker session tries to deploy or change production data.
+  `ask` prompts you, `deny` blocks and tells the session to ask you, `off` disables the gate.
+- `head_stale_hours`: a head lock with no activity for this long can be taken over without asking.
+- `ai_first_args` / `ai_resume_args`: arguments LTS appends to your AI CLI when a worker is first
+  opened and when it is reopened. `{session}`, `{name}` and `{mode}` are filled in per worker.
+- `ai_nudge_prompt`: the first message a closed worker gets when head reopens it with a new request.
+EOF
+  fi
+  printf '%s\n' "$L"
+}
+
+cmd_fields() {
+  need_vault
+  local f
+  for f in "$L/fields"/*.md; do
+    printf '%s\tworkspace=%s\trepos=%s\tautonomy=%s\n' "$(basename "$f" .md)" \
+      "$(fm_get "$f" workspace)" "$(fm_get "$f" repos)" "$(fm_get "$f" default_autonomy)"
+  done
+}
+
+field_file() { printf '%s/fields/%s.md' "$L" "$1"; }
+
+cmd_field() {
+  local sub="${1:-}"; shift || true
+  case "$sub" in
+    show) [ -f "$(field_file "${1:-}")" ] || EXIT_CODE=3 die "no field '${1:-}' — see: lbaton fields"
+          fm_keys "$(field_file "$1")" ;;
+    new)  local name="${1:-}"; shift || true
+          [ -n "$name" ] || EXIT_CODE=2 die "usage: lbaton field new <name> [key=value ...]"
+          case "$name" in *[!a-z0-9-]*) EXIT_CODE=2 die "field names use lowercase letters, digits and hyphens" ;; esac
+          mkdir -p "$L/fields"
+          local f; f=$(field_file "$name")
+          [ -e "$f" ] && EXIT_CODE=7 die "field '$name' already exists: $f"
+          cat > "$f" <<'EOF'
+---
+workspace:
+repos:
+notes:
+default_autonomy: auto
+gate:
+gate_allow:
+---
+What lbaton should know about this field before it looks at any code: which repo is which,
+where things are deployed, preferences. Keep it short; link to your own notes with [[wikilinks]].
+EOF
+          local kv; for kv in "$@"; do fm_set "$f" "${kv%%=*}" "${kv#*=}"; done
+          printf '%s\n' "$f" ;;
+    *) EXIT_CODE=2 die "usage: lbaton field show <name> | lbaton field new <name> [key=value ...]" ;;
+  esac
+}
+
+config_get() { # key default
+  local v; v=$(fm_get "$L/config.md" "$1")
+  if [ -n "$v" ]; then printf '%s' "$v"; else printf '%s' "$2"; fi
+}
+
+# ---------- workers ----------
+
+worker_file() { # name | path → file (active first, then archive)
+  local n="$1"
+  [ -f "$n" ] && { printf '%s' "$n"; return 0; }
+  n="${n%.md}"
+  [ -f "$L/workers/$n.md" ] && { printf '%s' "$L/workers/$n.md"; return 0; }
+  [ -f "$L/workers/archive/$n.md" ] && { printf '%s' "$L/workers/archive/$n.md"; return 0; }
+  return 1
+}
+
+need_worker() {
+  worker_file "$1" || EXIT_CODE=3 die "no worker '$1' — see: lbaton workers"
+}
+
+worker_for_cwd() { # dir → file of the worker whose path contains dir (longest match)
+  local dir best="" bestlen=0 f p
+  dir=$(real "${1:-$PWD}")
+  [ -d "$L/workers" ] || return 1
+  for f in "$L/workers"/*.md; do
+    [ -f "$f" ] || continue
+    p=$(fm_get "$f" path); [ -n "$p" ] || continue
+    p=$(real "$p")
+    case "$dir/" in
+      "$p"/*) if [ "${#p}" -gt "$bestlen" ]; then best="$f"; bestlen=${#p}; fi ;;
+    esac
+  done
+  [ -n "$best" ] && printf '%s' "$best"
+}
+
+cmd_workers() {
+  need_vault
+  local json=0 all=0 a
+  for a in "$@"; do case "$a" in --json) json=1 ;; --all) all=1 ;; esac; done
+  local files=() f
+  for f in "$L/workers"/*.md; do [ -f "$f" ] && files+=("$f"); done
+  if [ "$all" = 1 ]; then for f in "$L/workers/archive"/*.md; do [ -f "$f" ] && files+=("$f"); done; fi
+  if [ "$json" = 1 ]; then
+    printf '['; local first=1 k
+    for f in ${files[@]+"${files[@]}"}; do
+      [ "$first" = 1 ] || printf ','; first=0
+      printf '{"name":"%s","file":"%s"' "$(json_esc "$(basename "$f" .md)")" "$(json_esc "$f")"
+      for k in status field repos branch lts_id path session_id autonomy scope areas parent created updated; do
+        printf ',"%s":"%s"' "$k" "$(json_esc "$(fm_get "$f" "$k")")"
+      done
+      printf '}'
+    done
+    printf ']\n'
+  else
+    [ "${#files[@]}" -gt 0 ] || { echo "(no workers)"; return 0; }
+    for f in "${files[@]}"; do
+      printf '%s\n  status=%s field=%s repos=%s branch=%s autonomy=%s updated=%s\n  scope: %s\n  areas: %s\n' \
+        "$(basename "$f" .md)" "$(fm_get "$f" status)" "$(fm_get "$f" field)" "$(fm_get "$f" repos)" \
+        "$(fm_get "$f" branch)" "$(fm_get "$f" autonomy)" "$(fm_get "$f" updated)" \
+        "$(fm_get "$f" scope)" "$(fm_get "$f" areas)"
+    done
+  fi
+}
+
+new_uuid() {
+  if command -v uuidgen >/dev/null 2>&1; then uuidgen | tr 'A-Z' 'a-z'
+  elif [ -r /proc/sys/kernel/random/uuid ]; then cat /proc/sys/kernel/random/uuid
+  else die "need uuidgen to create a session id"; fi
+}
+
+section_append() { # file section text  → appends a line under "## section"
+  local f="$1" sec="$2" text="$3" tmp
+  tmp=$(mktemp "${TMPDIR:-/tmp}/lbaton.XXXXXX") || die "mktemp failed"
+  LB_VAL="$text" awk -v sec="## $sec" '
+    BEGIN { line = ENVIRON["LB_VAL"] }
+    { a[NR] = $0 }
+    END {
+      s = 0; for (i = 1; i <= NR; i++) if (a[i] == sec) { s = i; break }
+      if (!s) { for (i = 1; i <= NR; i++) print a[i]; print ""; print sec; print ""; print line; exit }
+      e = NR + 1; for (i = s + 1; i <= NR; i++) if (a[i] ~ /^## /) { e = i; break }
+      last = s; for (i = s + 1; i < e; i++) if (a[i] != "") last = i
+      for (i = 1; i <= last; i++) print a[i]
+      if (last == s) print ""
+      print line
+      if (e <= NR) { print ""; for (i = e; i <= NR; i++) print a[i] }
+    }' "$f" > "$tmp" && cat "$tmp" > "$f"
+  rm -f "$tmp"
+}
+
+cmd_worker() {
+  local sub="${1:-}"; shift || true
+  case "$sub" in
+    new)
+      need_vault
+      local field="" repos="" branch="" lts_id="" path="" autonomy="" scope="" parent="" areas="" session="" a
+      while [ $# -gt 0 ]; do
+        a="$1"; shift
+        case "$a" in
+          --field) field="${1:-}"; shift ;;   --repos) repos="${1:-}"; shift ;;
+          --branch) branch="${1:-}"; shift ;; --lts-id) lts_id="${1:-}"; shift ;;
+          --path) path="${1:-}"; shift ;;     --autonomy) autonomy="${1:-}"; shift ;;
+          --scope) scope="${1:-}"; shift ;;   --parent) parent="${1:-}"; shift ;;
+          --areas) areas="${1:-}"; shift ;;   --session) session="${1:-}"; shift ;;
+          *) EXIT_CODE=2 die "unknown option for worker new: $a" ;;
+        esac
+      done
+      [ -n "$field" ] && [ -n "$repos" ] && [ -n "$branch" ] && [ -n "$path" ] && [ -n "$scope" ] ||
+        EXIT_CODE=2 die "usage: lbaton worker new --field F --repos R[,R] --branch B --path DIR --scope \"one line\" [--lts-id ID] [--autonomy auto|plan] [--areas ..] [--parent NAME]"
+      [ -f "$(field_file "$field")" ] || EXIT_CODE=3 die "no field '$field' — see: lbaton fields"
+      [ -n "$autonomy" ] || autonomy=$(fm_get "$(field_file "$field")" default_autonomy)
+      [ -n "$autonomy" ] || autonomy=auto
+      case "$autonomy" in auto|plan) ;; *) EXIT_CODE=2 die "autonomy must be auto or plan" ;; esac
+      [ -n "$session" ] || session=$(new_uuid)
+      local name file
+      name="$(printf '%s' "$repos" | tr ',' '+' | tr -d ' ')--$(printf '%s' "$branch" | tr '/' '-')"
+      file="$L/workers/$name.md"
+      [ -e "$file" ] && EXIT_CODE=7 die "worker '$name' already exists: $file"
+      [ -e "$L/workers/archive/$name.md" ] && EXIT_CODE=7 die "an archived worker is named '$name' — pick another branch name"
+      mkdir -p "$L/workers"
+      {
+        printf -- '---\n'
+        printf 'status: new\nfield: %s\nrepos: %s\nbranch: %s\nlts_id: %s\npath: %s\nsession_id: %s\n' \
+          "$field" "$repos" "$branch" "$lts_id" "$path" "$session"
+        printf 'autonomy: %s\nscope: %s\nareas: %s\nparent: %s\ncreated: %s\nupdated: %s\n' \
+          "$autonomy" "$scope" "$areas" "$parent" "$(now)" "$(now)"
+        printf -- '---\n\n'
+        printf '## Brief\n\n## Findings\n\n## Inbox\n\n## Log\n'
+      } > "$file"
+      printf 'name=%s\nfile=%s\nsession_id=%s\nautonomy=%s\n' "$name" "$file" "$session" "$autonomy"
+      ;;
+    path)
+      local dir="${1:-$PWD}" f
+      f=$(worker_for_cwd "$dir") || EXIT_CODE=3 die "no worker for $dir"
+      printf '%s\n' "$f" ;;
+    show)
+      local f; f=$(need_worker "${1:-}") || exit $?
+      cat "$f" ;;
+    set)
+      local f kv; f=$(need_worker "${1:-}") || exit $?; shift
+      [ $# -gt 0 ] || EXIT_CODE=2 die "usage: lbaton worker set <name> key=value ..."
+      for kv in "$@"; do
+        case "$kv" in *=*) ;; *) EXIT_CODE=2 die "expected key=value, got: $kv" ;; esac
+        case "${kv%%=*}" in
+          status) case "${kv#*=}" in new|active|idle|shipped|archived) ;; *) EXIT_CODE=2 die "status must be new, active, idle, shipped or archived" ;; esac ;;
+          autonomy) case "${kv#*=}" in auto|plan) ;; *) EXIT_CODE=2 die "autonomy must be auto or plan" ;; esac ;;
+        esac
+        fm_set "$f" "${kv%%=*}" "${kv#*=}"
+      done
+      fm_set "$f" updated "$(now)"
+      printf '%s\n' "$f" ;;
+    inbox|log)
+      local f text sec; f=$(need_worker "${1:-}") || exit $?
+      text="${2:-}"; [ -n "$text" ] || EXIT_CODE=2 die "usage: lbaton worker $sub <name> \"text\""
+      case "$text" in *$'\n'*) text=$(printf '%s' "$text" | tr '\n' ' ') ;; esac
+      if [ "$sub" = inbox ]; then sec=Inbox; text="- [ ] $(now) — $text"; else sec=Log; text="- $(now) — $text"; fi
+      section_append "$f" "$sec" "$text"
+      fm_set "$f" updated "$(now)"
+      printf '%s\n' "$f" ;;
+    archive)
+      local f; f=$(need_worker "${1:-}") || exit $?
+      case "$f" in "$L/workers/archive/"*) note "already archived: $f"; printf '%s\n' "$f"; return 0 ;; esac
+      mkdir -p "$L/workers/archive"
+      fm_set "$f" status archived; fm_set "$f" updated "$(now)"
+      mv "$f" "$L/workers/archive/" || die "could not archive $f"
+      printf '%s\n' "$L/workers/archive/$(basename "$f")" ;;
+    launch)
+      worker_launch "$@" ;;
+    *) EXIT_CODE=2 die "usage: lbaton worker new|path|show|set|inbox|log|archive|launch ..." ;;
+  esac
+}
+
+fill() { # template session name mode
+  printf '%s' "$1" | sed -e "s|{session}|$2|g" -e "s|{name}|$3|g" -e "s|{mode}|$4|g"
+}
+
+# Open the worker's AI session through LTS: the first time with a fixed
+# session id and the worker skill as the initial prompt, afterwards by
+# resuming that same session. The resume arguments are saved on the worktree
+# so that opening it from the LTS TUI continues the same conversation.
+worker_launch() {
+  local name="" dry=0 nudge=0 a
+  for a in "$@"; do case "$a" in --dry-run) dry=1 ;; --nudge) nudge=1 ;; *) name="$a" ;; esac; done
+  local f; f=$(need_worker "$name") || exit $?
+  command -v lts >/dev/null 2>&1 || die "lts is not installed (https://github.com/led-slzr/lts)"
+  local field ws target session autonomy status first resume wname
+  field=$(fm_get "$f" field); session=$(fm_get "$f" session_id); autonomy=$(fm_get "$f" autonomy)
+  status=$(fm_get "$f" status); target=$(fm_get "$f" lts_id); [ -n "$target" ] || target=$(fm_get "$f" path)
+  ws=$(expand_home "$(fm_get "$(field_file "$field")" workspace)")
+  [ -n "$ws" ] || die "field '$field' has no workspace"
+  [ -n "$session" ] || die "worker has no session_id"
+  wname=$(basename "$f" .md)
+  first=$(fill "$(config_get ai_first_args '--session-id {session} -n {name} --permission-mode {mode} /lbaton:worker')" "$session" "$wname" "$autonomy")
+  resume=$(fill "$(config_get ai_resume_args '--resume {session} --permission-mode {mode}')" "$session" "$wname" "$autonomy")
+  # --nudge: reopen with a first message, so a closed worker acts on its Inbox
+  # without waiting for the user to type
+  local once=""
+  if [ "$nudge" = 1 ] && [ "$status" != new ]; then
+    once="$resume \"$(config_get ai_nudge_prompt 'Head added a request to your Inbox. Read your worker note and handle it.' | tr -d '"\\')\""
+  fi
+  if [ "$dry" = 1 ]; then
+    if [ "$status" = new ]; then printf 'would run: lts --dir %s open %s --ai --ai-args "%s"\n' "$ws" "$target" "$first"
+    elif [ -n "$once" ]; then printf 'would run: lts --dir %s open %s --ai --ai-args %s\n' "$ws" "$target" "$once"
+    else printf 'would run: lts --dir %s open %s --ai   (resumes with: %s)\n' "$ws" "$target" "$resume"; fi
+    printf 'would save on the worktree: AI_CLI_ARGS = %s\n' "$resume"
+    return 0
+  fi
+  if [ "$status" = new ]; then
+    lts --dir "$ws" open "$target" --ai --ai-args "$first" >&2 || die "lts open failed"
+    fm_set "$f" status active
+  else
+    lts --dir "$ws" config set AI_CLI_ARGS -w "$target" --value "$resume" >/dev/null || die "could not save AI_CLI_ARGS"
+    if [ -n "$once" ]; then lts --dir "$ws" open "$target" --ai --ai-args "$once" >&2 || die "lts open failed"
+    else lts --dir "$ws" open "$target" --ai >&2 || die "lts open failed"; fi
+  fi
+  lts --dir "$ws" config set AI_CLI_ARGS -w "$target" --value "$resume" >/dev/null || die "could not save AI_CLI_ARGS"
+  fm_set "$f" updated "$(now)"
+  printf 'opened %s (session %s, %s mode)\n' "$wname" "$session" "$autonomy"
+}
+
+# ---------- head lock + registry ----------
+
+lock_get() { [ -f "$LOCK" ] && sed -n "s/^$1=//p" "$LOCK" | head -1; }
+
+lock_is_stale() {
+  local hours; hours=$(config_get head_stale_hours 8)
+  case "$hours" in ''|*[!0-9]*) hours=8 ;; esac
+  [ -n "$(find "$LOCK" -mmin "+$((hours * 60))" 2>/dev/null)" ]
+}
+
+lock_write() { # session cwd
+  mkdir -p "$L"
+  printf 'session=%s\ncwd=%s\nstarted=%s\n' "$1" "$2" "$(now)" > "$LOCK"
+}
+
+norm_session() {
+  case "${1:-}" in ''|*'${CLAUDE_SESSION_ID}'*) printf 'agent-%s' "$(new_uuid)" ;; *) printf '%s' "$1" ;; esac
+}
+
+cmd_head() {
+  local sub="${1:-}"; shift || true
+  local session="" cwd="$PWD" force=0 a
+  while [ $# -gt 0 ]; do
+    a="$1"; shift
+    case "$a" in --session) session="${1:-}"; shift ;; --cwd) cwd="${1:-}"; shift ;; --force) force=1 ;;
+      *) EXIT_CODE=2 die "unknown option for head $sub: $a" ;; esac
+  done
+  case "$sub" in
+    lock)
+      need_vault
+      session=$(norm_session "$session")
+      if [ -f "$LOCK" ]; then
+        local owner; owner=$(lock_get session)
+        if [ "$owner" != "$session" ] && [ "$force" != 1 ] && ! lock_is_stale; then
+          printf 'held\nsession=%s\ncwd=%s\nstarted=%s\n' "$owner" "$(lock_get cwd)" "$(lock_get started)"
+          note "another head session holds the lock; use --force only after the user agrees to take over"
+          return 4
+        fi
+        if [ "$owner" = "$session" ]; then touch "$LOCK"; printf 'locked\nsession=%s\n' "$session"; return 0; fi
+      fi
+      lock_write "$session" "$cwd"
+      printf 'locked\nsession=%s\n' "$session"
+      cmd_registry >/dev/null ;;
+    unlock)
+      [ -f "$LOCK" ] || return 0
+      if [ -z "$session" ] || [ "$(lock_get session)" = "$session" ] || [ "$force" = 1 ]; then
+        rm -f "$LOCK"; vault_ready && cmd_registry >/dev/null; echo unlocked
+      else EXIT_CODE=4 die "lock belongs to another session ($(lock_get session))"; fi ;;
+    status)
+      if [ -f "$LOCK" ]; then
+        printf 'held\nsession=%s\ncwd=%s\nstarted=%s\n' "$(lock_get session)" "$(lock_get cwd)" "$(lock_get started)"
+        lock_is_stale && echo "stale=yes" || echo "stale=no"
+      else echo free; fi ;;
+    *) EXIT_CODE=2 die "usage: lbaton head lock|unlock|status [--session ID] [--cwd DIR] [--force]" ;;
+  esac
+}
+
+# head.md is generated: who the head is, and one line per worker.
+cmd_registry() {
+  need_vault
+  local out="$L/head.md" f tmp
+  tmp=$(mktemp "${TMPDIR:-/tmp}/lbaton.XXXXXX") || die "mktemp failed"
+  {
+    echo "<!-- Generated by lbaton from the worker notes. Edits here are overwritten. -->"
+    echo
+    if [ -f "$LOCK" ]; then
+      printf 'Head session: `%s`\nDirectory: `%s`\nStarted: %s\n' "$(lock_get session)" "$(lock_get cwd)" "$(lock_get started)"
+    else
+      echo "Head session: none"
+    fi
+    echo
+    echo "Current Workers:"
+    local n=0
+    for f in "$L/workers"/*.md; do
+      [ -f "$f" ] || continue
+      n=$((n + 1))
+      printf -- '- [[%s]] — %s, %s — %s\n' "$(basename "$f" .md)" "$(fm_get "$f" status)" "$(fm_get "$f" field)" "$(fm_get "$f" scope)"
+    done
+    [ "$n" -gt 0 ] || echo "- none"
+  } > "$tmp"
+  if ! cmp -s "$tmp" "$out" 2>/dev/null; then cat "$tmp" > "$out"; fi
+  rm -f "$tmp"
+  printf '%s\n' "$out"
+}
+
+# ---------- custom skills: vault is the source, agent skill dirs get symlinks ----------
+
+skills_target() {
+  if [ -n "${LBATON_SKILLS_DIR:-}" ]; then expand_home "$LBATON_SKILLS_DIR"
+  else printf '%s/skills' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; fi
+}
+
+cmd_sync_skills() {
+  need_vault
+  local dry=0 adopt="" target a
+  while [ $# -gt 0 ]; do
+    a="$1"; shift
+    case "$a" in --dry-run) dry=1 ;; --adopt) adopt="${1:-}"; shift ;; --target) LBATON_SKILLS_DIR="${1:-}"; shift ;;
+      *) EXIT_CODE=2 die "usage: lbaton sync-skills [--dry-run] [--adopt NAME] [--target DIR]" ;; esac
+  done
+  target=$(skills_target)
+  local src="$L/skills" problems=0 d name link cur
+  mkdir -p "$src"
+  [ "$dry" = 1 ] || mkdir -p "$target"
+
+  if [ -n "$adopt" ]; then
+    local from="$target/$adopt"
+    [ -d "$from" ] && [ ! -L "$from" ] || EXIT_CODE=3 die "nothing to adopt: $from is not a real skill folder"
+    [ -f "$from/SKILL.md" ] || EXIT_CODE=3 die "$from has no SKILL.md"
+    [ -e "$src/$adopt" ] && EXIT_CODE=7 die "the vault already has a skill named '$adopt'"
+    if [ "$dry" = 1 ]; then echo "would adopt: $from -> $src/$adopt (backup kept)"
+    else
+      local bak="$L/.backup/$adopt-$(date +%Y%m%d-%H%M%S)"
+      mkdir -p "$L/.backup" && cp -Rp "$from" "$bak" || die "backup failed; nothing was changed"
+      cp -Rp "$from" "$src/$adopt" || die "copy into the vault failed; nothing was changed"
+      rm -rf "$from" && ln -s "$src/$adopt" "$from" || die "could not replace $from with a link (backup: $bak)"
+      echo "adopted: $adopt (backup: $bak)"
+    fi
+  fi
+
+  for d in "$src"/*/; do
+    [ -d "$d" ] || continue
+    name=$(basename "$d"); link="$target/$name"
+    if [ ! -f "$d/SKILL.md" ]; then echo "skipped: $name (no SKILL.md)"; problems=$((problems + 1)); continue; fi
+    case "$name" in *[!a-z0-9-]*) echo "skipped: $name (names use lowercase letters, digits and hyphens)"; problems=$((problems + 1)); continue ;; esac
+    if [ "$(fm_get "$d/SKILL.md" name)" != "$name" ]; then
+      echo "skipped: $name (frontmatter name is '$(fm_get "$d/SKILL.md" name)', must match the folder)"; problems=$((problems + 1)); continue
+    fi
+    if [ -z "$(fm_get "$d/SKILL.md" description)" ] && ! grep -q '^description:' "$d/SKILL.md"; then
+      echo "skipped: $name (no description)"; problems=$((problems + 1)); continue
+    fi
+    if [ -L "$link" ]; then
+      cur=$(readlink "$link")
+      if [ "$cur" = "${d%/}" ] || [ "$cur" = "$src/$name" ]; then echo "ok: $name"; continue; fi
+      case "$cur" in
+        "$src"/*) if [ "$dry" = 1 ]; then echo "would relink: $name"; else rm "$link" && ln -s "$src/$name" "$link" && echo "relinked: $name"; fi ;;
+        *) echo "conflict: $name ($link links elsewhere: $cur)"; problems=$((problems + 1)) ;;
+      esac
+    elif [ -e "$link" ]; then
+      echo "conflict: $name (a real folder exists at $link; use --adopt $name only if the vault copy should be replaced by it, or remove one)"
+      problems=$((problems + 1))
+    else
+      if [ "$dry" = 1 ]; then echo "would link: $name"; else ln -s "$src/$name" "$link" && echo "linked: $name"; fi
+    fi
+  done
+
+  # prune links that point into the vault's skills folder but no longer resolve
+  if [ -d "$target" ]; then
+    for link in "$target"/*; do
+      [ -L "$link" ] || continue
+      cur=$(readlink "$link")
+      case "$cur" in
+        "$src"/*) if [ ! -e "$link" ]; then
+            if [ "$dry" = 1 ]; then echo "would prune: $(basename "$link")"; else rm "$link" && echo "pruned: $(basename "$link")"; fi
+          fi ;;
+      esac
+    done
+  fi
+  [ "$problems" = 0 ] || return 5
+}
+
+# ---------- gate ----------
+
+# Built-in patterns (extended regex, matched against the whole command).
+gate_builtin() {
+  cat <<'EOF'
+merge a pull request	(^|[^a-z])gh +pr +merge
+publish a release	(^|[^a-z])gh +release +(create|edit|delete)
+run a deploy workflow	(^|[^a-z])gh +workflow +run
+force-push	git +push.* (--force|--force-with-lease|-f)( |$)
+push to a protected branch	git +push.*[ :](main|master|production|prod|staging|develop|development|release/[^ ]*)( |$)
+deploy	(^|[^a-z-])(railway +(up|deploy|redeploy)|vercel +(deploy|--prod)|vercel .*--prod|netlify +deploy|fly(ctl)? +deploy|wrangler +(deploy|publish)|firebase +deploy|eb +deploy|cdk +deploy|pulumi +up|sst +deploy|serverless +deploy)
+change cloud infrastructure	(^|[^a-z-])(terraform|tofu) +(apply|destroy)|kubectl +(apply|delete|rollout|scale|set|patch|replace)|helm +(install|upgrade|uninstall|rollback)
+change AWS resources	(^|[^a-z-])aws +.*(update-service|run-task|execute-command|update-function|publish-version|create-deployment|start-job|start-deployment|put-secret-value|create-invalidation)|aws +s3 +(rm|sync|mv)|aws +(rds|cloudformation) +(create|update|delete|modify|deploy|reboot|restore)
+publish a package or image	(^|[^a-z-])((npm|pnpm|yarn|cargo|gem|twine) +publish|docker +push|twine +upload)
+run SQL	(^|[^a-z-])(psql|mysql|mariadb|mongosh|sqlcmd|pgcli)( |$)
+run a database migration	(prisma +(migrate +(deploy|reset|dev)|db +(push|execute))|drizzle-kit +(push|migrate)|supabase +(db +(push|reset)|migration +up|functions +deploy)|(knex|sequelize|typeorm|sequelize-cli).*migrat|alembic +(upgrade|downgrade)|flyway +migrate|dbmate +(up|migrate|rollback)|goose .* (up|down)|rails +db:|manage\.py +migrate|(^|[ :])migrate(:[a-z:-]+)?( |$))
+EOF
+}
+
+# gate_match <command> <field-or-empty> → prints "what" when gated
+gate_match() {
+  local cmd="$1" field="$2" what re IFS_old extra allow p
+  if [ -n "$field" ] && [ -f "$(field_file "$field")" ]; then
+    allow=$(fm_get "$(field_file "$field")" gate_allow)
+    extra=$(fm_get "$(field_file "$field")" gate)
+  else
+    allow=""; extra=""
+    local ff
+    for ff in "$L/fields"/*.md; do
+      [ -f "$ff" ] || continue
+      p=$(fm_get "$ff" gate); [ -n "$p" ] && extra="${extra:+$extra,}$p"
+    done
+  fi
+  IFS_old=$IFS
+  if [ -n "$allow" ]; then
+    IFS=','; for p in $allow; do IFS=$IFS_old
+      p=$(printf '%s' "$p" | sed 's/^ *//; s/ *$//'); [ -n "$p" ] || continue
+      if printf '%s' "$cmd" | grep -Eq -- "$p" 2>/dev/null; then return 1; fi
+    done; IFS=$IFS_old
+  fi
+  while IFS=$'\t' read -r what re; do
+    [ -n "$re" ] || continue
+    if printf '%s' "$cmd" | grep -Eq -- "$re" 2>/dev/null; then printf '%s' "$what"; return 0; fi
+  done <<EOF
+$(gate_builtin)
+EOF
+  if [ -n "$extra" ]; then
+    IFS=','; for p in $extra; do IFS=$IFS_old
+      p=$(printf '%s' "$p" | sed 's/^ *//; s/ *$//'); [ -n "$p" ] || continue
+      if printf '%s' "$cmd" | grep -Eq -- "$p" 2>/dev/null; then printf 'run a command this field gates (%s)' "$p"; return 0; fi
+    done; IFS=$IFS_old
+  fi
+  return 1
+}
+
+cmd_gate_check() {
+  local field="" cmd=""
+  while [ $# -gt 0 ]; do case "$1" in --field) field="${2:-}"; shift 2 ;; *) cmd="$1"; shift ;; esac; done
+  local what
+  if what=$(gate_match "$cmd" "$field"); then printf 'gated: %s\n' "$what"; return 4; fi
+  echo "ok"
+}
+
+# ---------- hooks (Claude Code; JSON on stdin, JSON on stdout) ----------
+
+HOOK_INPUT=""
+
+# Extract a string field from the hook JSON. Quotes inside JSON strings are
+# always escaped, so a bare "key": can only be a real key.
+hook_str() {
+  printf '%s' "$HOOK_INPUT" | awk -v key="$1" '
+    BEGIN { RS = "\001" }
+    { s = $0; pat = "\"" key "\""; pos = 1
+      while ((i = index(substr(s, pos), pat)) > 0) {
+        j = pos + i - 1 + length(pat)
+        while (substr(s, j, 1) ~ /[ \t\r\n]/) j++
+        if (substr(s, j, 1) != ":") { pos = j; continue }
+        j++
+        while (substr(s, j, 1) ~ /[ \t\r\n]/) j++
+        if (substr(s, j, 1) != "\"") { pos = j; continue }
+        j++; out = ""
+        while (j <= length(s)) {
+          c = substr(s, j, 1)
+          if (c == "\\") { n = substr(s, j+1, 1)
+            if (n == "n") out = out "\n"; else if (n == "t") out = out "\t"
+            else if (n == "r") out = out ""; else if (n == "u") { out = out "?"; j += 4 }
+            else out = out n
+            j += 2; continue }
+          if (c == "\"") break
+          out = out c; j++
+        }
+        printf "%s", out; exit
+      }
+    }'
+}
+
+hook_role() { # sets ROLE (head|worker|none), WORKER_FILE
+  ROLE=none; WORKER_FILE=""
+  vault_ready || return 0
+  local sid cwd
+  sid=$(hook_str session_id); cwd=$(hook_str cwd); [ -n "$cwd" ] || cwd="$PWD"
+  if [ -f "$LOCK" ] && [ -n "$sid" ] && [ "$(lock_get session)" = "$sid" ]; then ROLE=head; return 0; fi
+  WORKER_FILE=$(worker_for_cwd "$cwd" 2>/dev/null) || WORKER_FILE=""
+  [ -n "$WORKER_FILE" ] && ROLE=worker
+  return 0
+}
+
+emit_context() { # event text
+  printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\n' "$1" "$(json_esc "$2" | tr '\n' ' ')"
+}
+
+emit_decision() { # ask|deny reason
+  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"%s"}}\n' "$1" "$(json_esc "$2")"
+}
+
+gate_mode() {
+  local m; m=$(config_get gate_mode ask)
+  case "$m" in ask|deny|off) printf '%s' "$m" ;; *) printf 'ask' ;; esac
+}
+
+cmd_hook() {
+  local event="${1:-}"
+  HOOK_INPUT=$(cat 2>/dev/null || true)
+  vault_ready || return 0
+  case "$event" in
+    session-start)
+      local src sid cwd; src=$(hook_str source); sid=$(hook_str session_id); cwd=$(hook_str cwd)
+      # /clear starts a new session id: the head that cleared keeps its lock
+      if [ -f "$LOCK" ] && [ "$(lock_get handoff)" = "1" ] && [ "$(real "$(lock_get cwd)")" = "$(real "${cwd:-$PWD}")" ] && [ -n "$sid" ]; then
+        local started; started=$(lock_get started)
+        printf 'session=%s\ncwd=%s\nstarted=%s\n' "$sid" "$(lock_get cwd)" "$started" > "$LOCK"
+      fi
+      hook_role
+      if [ "$ROLE" = head ]; then
+        touch "$LOCK"
+        [ "$src" = startup ] && return 0
+        emit_context SessionStart "You are the lbaton head session (source: $src). Your state lives in the vault, not in this conversation: run \`lbaton workers\` and \`lbaton fields\` to reload it, and follow the lbaton head skill for every request."
+      elif [ "$ROLE" = worker ]; then
+        emit_context SessionStart "This worktree belongs to an lbaton worker. Its brief, findings and inbox are in $WORKER_FILE — read that file before continuing, check the Inbox section for new requests from the head session, and follow the lbaton worker skill."
+      fi ;;
+    prompt)
+      hook_role; [ "$ROLE" = head ] && touch "$LOCK"; return 0 ;;
+    session-end)
+      local sid reason; sid=$(hook_str session_id); reason=$(hook_str reason)
+      if [ -f "$LOCK" ] && [ -n "$sid" ] && [ "$(lock_get session)" = "$sid" ]; then
+        if [ "$reason" = clear ]; then printf 'handoff=1\n' >> "$LOCK"
+        else rm -f "$LOCK"; cmd_registry >/dev/null 2>&1; fi
+      fi ;;
+    gate)
+      hook_role; [ "$ROLE" = none ] && return 0
+      local mode; mode=$(gate_mode); [ "$mode" = off ] && return 0
+      local tool cmd field="" what=""
+      tool=$(hook_str tool_name)
+      [ "$ROLE" = worker ] && field=$(fm_get "$WORKER_FILE" field)
+      if [ "$tool" = Bash ]; then
+        cmd=$(hook_str command)
+        what=$(gate_match "$cmd" "$field") || what=""
+        # a bare "git push" from a protected branch
+        if [ -z "$what" ] && printf '%s' "$cmd" | grep -Eq '(^|[^a-z])git +push( |$)'; then
+          local cwd br; cwd=$(hook_str cwd)
+          br=$(git -C "${cwd:-.}" branch --show-current 2>/dev/null || true)
+          case "$br" in main|master|production|prod|staging|develop|development|release/*) what="push to a protected branch ($br)" ;; esac
+        fi
+      else
+        what="use $tool (it can deploy or change live data)"
+      fi
+      [ -n "$what" ] || return 0
+      local msg="lbaton gate: this would $what. Deploys and changes to live data need the user's approval."
+      [ "$mode" = deny ] && msg="$msg Do not retry or work around this: stop, tell the user exactly what you want to run and why, and let them run it or approve it."
+      emit_decision "$mode" "$msg" ;;
+    vault-write)
+      hook_role; [ "$ROLE" = none ] && return 0
+      local fp; fp=$(hook_str file_path); [ -n "$fp" ] || fp=$(hook_str notebook_path)
+      [ -n "$fp" ] || return 0
+      fp=$(real "$fp"); local v; v=$(real "$VAULT")
+      case "$fp" in
+        "$v/lbaton/"*) return 0 ;;
+        "$v/"*) emit_decision ask "lbaton: $fp is one of the user's own notes. lbaton sessions write only under $v/lbaton/ unless the user asked for this change." ;;
+      esac ;;
+    *) EXIT_CODE=2 die "usage: lbaton hook session-start|prompt|session-end|gate|vault-write" ;;
+  esac
+  return 0
+}
+
+usage() {
+  cat <<'EOF'
+lbaton — helper for the lbaton skills (head / worker sessions on LTS worktrees)
+
+  lbaton vault                         is the vault ready? (exit 3 when not)
+  lbaton init                          create the lbaton/ skeleton in the vault
+  lbaton fields                        list fields (workspace, repos, autonomy)
+  lbaton field show|new <name> [k=v]   read or create a field file
+  lbaton workers [--json] [--all]      list workers (frontmatter only)
+  lbaton worker new --field F --repos R --branch B --path DIR --scope "…" [--lts-id ID] [--autonomy auto|plan] [--areas …] [--parent NAME]
+  lbaton worker path [DIR]             the worker note for this worktree
+  lbaton worker show <name>
+  lbaton worker set <name> key=value … update frontmatter
+  lbaton worker inbox <name> "text"    add a request from head
+  lbaton worker log <name> "text"      add a log line
+  lbaton worker launch <name> [--nudge] [--dry-run]
+                                       open (first time) or resume the worker's AI session via LTS;
+                                       --nudge resumes with a message to check the Inbox
+  lbaton worker archive <name>
+  lbaton head lock|unlock|status [--session ID] [--cwd DIR] [--force]
+  lbaton registry                      regenerate lbaton/head.md
+  lbaton sync-skills [--dry-run] [--adopt NAME] [--target DIR]
+  lbaton gate-check "<command>" [--field F]
+  lbaton hook <event>                  Claude Code hook handlers
+  lbaton version
+
+The vault is $LBVAULT (default ~/lbvault). Exit codes: 0 ok, 1 error, 2 usage,
+3 not found / not set up, 4 needs the user's decision, 5 partial, 7 exists.
+EOF
+}
+
+main() {
+  local cmd="${1:-help}"; shift || true
+  case "$cmd" in
+    vault)       cmd_vault "$@" ;;
+    init)        cmd_init "$@" ;;
+    fields)      cmd_fields "$@" ;;
+    field)       cmd_field "$@" ;;
+    workers)     cmd_workers "$@" ;;
+    worker)      cmd_worker "$@" ;;
+    head)        cmd_head "$@" ;;
+    registry)    cmd_registry "$@" ;;
+    sync-skills) cmd_sync_skills "$@" ;;
+    gate-check)  cmd_gate_check "$@" ;;
+    hook)        cmd_hook "$@" ;;
+    version|--version|-v) echo "lbaton $LBATON_VERSION" ;;
+    help|--help|-h) usage ;;
+    *) EXIT_CODE=2 die "unknown command '$cmd' — run: lbaton help" ;;
+  esac
+}
+
+main "$@"

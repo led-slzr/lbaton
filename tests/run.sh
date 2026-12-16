@@ -1,0 +1,286 @@
+#!/usr/bin/env bash
+# Tests for plugin/bin/lbaton. Everything runs against a temporary vault and
+# a temporary skills directory; nothing outside the temp dir is touched.
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+B="$HERE/../plugin/bin/lbaton"
+T=$(mktemp -d "${TMPDIR:-/tmp}/lbaton-test.XXXXXX")
+T=$(cd "$T" && pwd -P)
+trap 'rm -rf "$T"' EXIT
+export LBVAULT="$T/vault" LBATON_SKILLS_DIR="$T/agent-skills" CLAUDE_CONFIG_DIR="$T/claude"
+L="$LBVAULT/lbaton"
+pass=0; fail=0
+
+ok()   { pass=$((pass + 1)); }
+bad()  { fail=$((fail + 1)); printf 'FAIL: %s\n' "$1"; [ -n "${2:-}" ] && printf '      %s\n' "$2"; }
+is()   { if [ "$2" = "$3" ]; then ok; else bad "$1" "got [$2] want [$3]"; fi; }
+has()  { case "$2" in *"$3"*) ok ;; *) bad "$1" "[$2] does not contain [$3]" ;; esac; }
+hasnt(){ case "$2" in *"$3"*) bad "$1" "[$2] contains [$3]" ;; *) ok ;; esac; }
+code() { local want="$1" name="$2"; shift 2; "$@" >/dev/null 2>&1; is "$name (exit code)" "$?" "$want"; }
+
+# ---- vault ----
+code 3 "vault missing" "$B" vault
+code 3 "workers without vault" "$B" workers
+mkdir -p "$LBVAULT"
+has "vault not set up" "$("$B" vault)" "state: not-set-up"
+"$B" init >/dev/null
+code 3 "init alone is not ready (no field yet)" "$B" vault
+f=$("$B" field new work "workspace=$T/ws" repos=api,web default_autonomy=auto)
+is "field file path" "$f" "$L/fields/work.md"
+code 7 "field new twice" "$B" field new work
+code 2 "field bad name" "$B" field new "Bad Name"
+has "vault ready" "$("$B" vault)" "state: ready"
+has "fields lists workspace" "$("$B" fields)" "workspace=$T/ws"
+has "field show" "$("$B" field show work)" "repos	api,web"
+code 3 "field show unknown" "$B" field show nope
+has "config defaults written" "$(cat "$L/config.md")" "gate_mode: ask"
+
+# ---- workers ----
+is "no workers" "$("$B" workers)" "(no workers)"
+is "no workers json" "$("$B" workers --json)" "[]"
+mkdir -p "$T/ws/api-lts/fix-login/src"
+out=$("$B" worker new --field work --repos api --branch fix/login --lts-id api-lts/fix-login \
+  --path "$T/ws/api-lts/fix-login" --scope 'Login fails for "quoted" emails' --areas auth)
+has "worker new prints name" "$out" "name=api--fix-login"
+has "worker new prints session" "$out" "session_id="
+has "worker inherits field autonomy" "$out" "autonomy=auto"
+W="$L/workers/api--fix-login.md"
+[ -f "$W" ] && ok || bad "worker file created"
+has "worker has sections" "$(cat "$W")" "## Inbox"
+is "worker status new" "$(grep '^status:' "$W")" "status: new"
+code 7 "worker new twice" "$B" worker new --field work --repos api --branch fix/login --path "$T/x" --scope s
+code 3 "worker new unknown field" "$B" worker new --field nope --repos api --branch a --path "$T/x" --scope s
+code 2 "worker new missing args" "$B" worker new --field work
+code 2 "worker new bad autonomy" "$B" worker new --field work --repos api --branch b --path "$T/x" --scope s --autonomy yolo
+"$B" worker new --field work --repos api,web --branch feat/search --path "$T/ws/api+web-lts/feat-search" --scope "Search page" --autonomy plan >/dev/null
+[ -f "$L/workers/api+web--feat-search.md" ] && ok || bad "mono worker name"
+
+is "worker path from subdir" "$("$B" worker path "$T/ws/api-lts/fix-login/src")" "$W"
+code 3 "worker path elsewhere" "$B" worker path "$T"
+# a sibling whose name starts the same must not match
+mkdir -p "$T/ws/api-lts/fix-login-2"
+code 3 "worker path prefix sibling" "$B" worker path "$T/ws/api-lts/fix-login-2"
+
+"$B" worker set api--fix-login status=active "scope=Login fails: emails with a + sign" >/dev/null
+is "set status" "$(grep '^status:' "$W")" "status: active"
+is "set scope with colon" "$(grep '^scope:' "$W")" "scope: Login fails: emails with a + sign"
+code 2 "set bad status" "$B" worker set api--fix-login status=whatever
+code 2 "set without =" "$B" worker set api--fix-login status
+code 3 "set unknown worker" "$B" worker set nope status=idle
+"$B" worker set api--fix-login pr=https://example.test/pr/1 >/dev/null
+is "set adds a new key" "$(grep '^pr:' "$W")" "pr: https://example.test/pr/1"
+is "frontmatter still closes once" "$(grep -c '^---$' "$W")" "2"
+
+"$B" worker inbox api--fix-login "Also check the signup form" >/dev/null
+"$B" worker inbox api--fix-login "Second request" >/dev/null
+"$B" worker log api--fix-login "Opened PR" >/dev/null
+body=$(cat "$W")
+has "inbox item" "$body" "— Also check the signup form"
+has "log item" "$body" "— Opened PR"
+# order: Inbox items stay inside Inbox, before ## Log
+inbox_line=$(grep -n 'Second request' "$W" | cut -d: -f1); log_head=$(grep -n '^## Log' "$W" | cut -d: -f1)
+[ "$inbox_line" -lt "$log_head" ] && ok || bad "inbox items stay above ## Log"
+first=$(grep -n 'Also check' "$W" | cut -d: -f1)
+[ "$first" -lt "$inbox_line" ] && ok || bad "inbox keeps order"
+is "sections intact" "$(grep -c '^## ' "$W")" "4"
+
+j=$("$B" workers --json)
+has "json has both" "$j" '"name":"api+web--feat-search"'
+has "json escapes" "$j" '"scope":"Login fails: emails with a + sign"'
+if command -v jq >/dev/null 2>&1; then
+  is "json parses" "$(printf '%s' "$j" | jq 'length')" "2"
+  "$B" worker set api--fix-login 'scope=a "quoted" \ thing' >/dev/null
+  is "json escapes quotes" "$("$B" workers --json | jq -r '.[] | select(.name=="api--fix-login") | .scope')" 'a "quoted" \ thing'
+fi
+
+# ---- head lock ----
+is "lock free" "$("$B" head status)" "free"
+has "lock taken" "$("$B" head lock --session A --cwd "$T/ws")" "locked"
+has "same session re-locks" "$("$B" head lock --session A)" "locked"
+out=$("$B" head lock --session B 2>/dev/null); rc=$?
+is "second head refused" "$rc" "4"
+has "refusal names the holder" "$out" "session=A"
+code 4 "unlock by another session refused" "$B" head unlock --session B
+has "force takes over" "$("$B" head lock --session B --force)" "locked"
+has "status shows B" "$("$B" head status)" "session=B"
+# stale lock can be taken without --force
+touch -t 202001010000 "$L/.head.lock"
+has "stale flagged" "$("$B" head status)" "stale=yes"
+has "stale lock taken over" "$("$B" head lock --session C)" "locked"
+has "unsubstituted session id gets a generated one" "$("$B" head lock --session '${CLAUDE_SESSION_ID}' --force)" "session=agent-"
+"$B" head unlock --force >/dev/null
+is "unlocked" "$("$B" head status)" "free"
+
+# ---- registry ----
+"$B" head lock --session A --cwd "$T/ws" >/dev/null
+reg=$(cat "$L/head.md")
+has "registry lists worker" "$reg" "[[api--fix-login]] — active, work"
+has "registry shows head" "$reg" 'Head session: `A`'
+"$B" worker archive api+web--feat-search >/dev/null
+[ -f "$L/workers/archive/api+web--feat-search.md" ] && ok || bad "archive moved the file"
+is "archived status" "$(grep '^status:' "$L/workers/archive/api+web--feat-search.md")" "status: archived"
+"$B" registry >/dev/null
+hasnt "registry drops archived" "$(cat "$L/head.md")" "feat-search"
+hasnt "workers hides archived" "$("$B" workers)" "feat-search"
+has "workers --all shows archived" "$("$B" workers --all)" "feat-search"
+code 7 "new worker cannot reuse an archived name" "$B" worker new --field work --repos api,web --branch feat/search --path "$T/x" --scope s
+
+# ---- gate ----
+gated() { "$B" gate-check "$1" >/dev/null 2>&1; is "gated: $1" "$?" "4"; }
+free()  { "$B" gate-check "$1" >/dev/null 2>&1; is "allowed: $1" "$?" "0"; }
+gated "gh pr merge 12 --squash"
+gated "git push origin main"
+gated "git push --force origin feat/x"
+gated "git push -f"
+gated "git push origin HEAD:production"
+gated "railway up"
+gated "vercel --prod"
+gated "aws --profile p ecs update-service --cluster c --service s"
+gated "aws s3 sync ./dist s3://bucket"
+gated "terraform apply -auto-approve"
+gated "kubectl apply -f k8s/"
+gated "psql \"\$DATABASE_URL\" -f fix.sql"
+gated "pnpm --filter @acme/backend migrate:pick 812.sql"
+gated "npx prisma migrate deploy"
+gated "npm publish"
+gated "cd app && gh pr merge 3"
+free "git push -u origin feat/login"
+free "git push"
+free "git status && git diff"
+free "gh pr create --fill"
+free "gh pr view 12"
+free "pnpm test"
+free "aws --profile p sts get-caller-identity"
+free "aws --profile p ecs describe-services --cluster c"
+free "aws s3 ls s3://bucket"
+free "terraform plan"
+free "kubectl get pods"
+free "ls migrations/"
+free "grep -r immigrate src"
+"$B" field new ops "workspace=$T/ops" "gate=make +release, ./scripts/ship" "gate_allow=psql .*localhost" >/dev/null
+"$B" gate-check "make release" --field ops >/dev/null 2>&1; is "field gate pattern" "$?" "4"
+"$B" gate-check "make test" --field ops >/dev/null 2>&1; is "field gate leaves others" "$?" "0"
+"$B" gate-check "psql -h localhost dev" --field ops >/dev/null 2>&1; is "field gate_allow exempts" "$?" "0"
+"$B" gate-check "psql -h prod.db" --field ops >/dev/null 2>&1; is "gate_allow is narrow" "$?" "4"
+"$B" gate-check "psql -h localhost dev" --field work >/dev/null 2>&1; is "gate_allow is per field" "$?" "4"
+
+# ---- hooks ----
+hook() { printf '%s' "$2" | "$B" hook "$1"; }
+WT="$T/ws/api-lts/fix-login"
+in_bash() { printf '{"session_id":"%s","cwd":"%s","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"%s","description":"x"}}' "$1" "$2" "$3"; }
+
+is "gate silent outside lbaton sessions" "$(hook gate "$(in_bash zzz "$T" "gh pr merge 1")")" ""
+out=$(hook gate "$(in_bash zzz "$WT/src" "gh pr merge 1")")
+has "worker gated → ask" "$out" '"permissionDecision":"ask"'
+has "gate reason" "$out" "merge a pull request"
+is "worker ungated command is silent" "$(hook gate "$(in_bash zzz "$WT" "pnpm test")")" ""
+has "head gated" "$(hook gate "$(in_bash A "$T" "railway up")")" '"permissionDecision":"ask"'
+# escaped quotes inside the command must not confuse field extraction
+out=$(hook gate "$(in_bash zzz "$WT" 'echo \"cwd\":\"/nowhere\" && gh pr merge 1')")
+has "escaped quotes in command" "$out" '"permissionDecision":"ask"'
+is "command mentioning session_id is not misread" "$(hook gate "$(in_bash zzz "$T" 'echo \"session_id\":\"A\" && railway up')")" ""
+out=$(printf '{"session_id":"zzz","cwd":"%s","tool_name":"mcp__db__execute_sql","tool_input":{"query":"select 1"}}' "$WT" | "$B" hook gate)
+has "mcp tool gated" "$out" "mcp__db__execute_sql"
+sed -i.bak 's/^gate_mode:.*/gate_mode: deny/' "$L/config.md"
+has "deny mode" "$(hook gate "$(in_bash zzz "$WT" "gh pr merge 1")")" '"permissionDecision":"deny"'
+sed -i.bak 's/^gate_mode:.*/gate_mode: off/' "$L/config.md"
+is "off mode" "$(hook gate "$(in_bash zzz "$WT" "gh pr merge 1")")" ""
+sed -i.bak 's/^gate_mode:.*/gate_mode: ask/' "$L/config.md"; rm -f "$L/config.md.bak"
+# bare git push from a protected branch
+git init -q -b main "$WT" 2>/dev/null && has "bare push on main gated" "$(hook gate "$(in_bash zzz "$WT" "git push")")" "protected branch (main)"
+git -C "$WT" checkout -q -b fix/login 2>/dev/null && is "bare push on a feature branch allowed" "$(hook gate "$(in_bash zzz "$WT" "git push")")" ""
+
+in_edit() { printf '{"session_id":"%s","cwd":"%s","tool_name":"Edit","tool_input":{"file_path":"%s","old_string":"a","new_string":"b"}}' "$1" "$2" "$3"; }
+mkdir -p "$LBVAULT/notes"; echo x > "$LBVAULT/notes/mine.md"
+has "vault note edit asks" "$(hook vault-write "$(in_edit zzz "$WT" "$LBVAULT/notes/mine.md")")" '"permissionDecision":"ask"'
+is "lbaton/ edit is silent" "$(hook vault-write "$(in_edit zzz "$WT" "$W")")" ""
+is "code edit is silent" "$(hook vault-write "$(in_edit zzz "$WT" "$WT/src/a.ts")")" ""
+is "vault edit outside lbaton sessions is silent" "$(hook vault-write "$(in_edit zzz "$T" "$LBVAULT/notes/mine.md")")" ""
+
+ss() { printf '{"session_id":"%s","cwd":"%s","hook_event_name":"SessionStart","source":"%s"}' "$1" "$2" "$3"; }
+is "session-start silent elsewhere" "$(hook session-start "$(ss zzz "$T" startup)")" ""
+has "session-start worker context" "$(hook session-start "$(ss zzz "$WT" resume)")" "$W"
+is "head startup is silent" "$(hook session-start "$(ss A "$T/ws" startup)")" ""
+has "head compact re-injects" "$(hook session-start "$(ss A "$T/ws" compact)")" "lbaton head session"
+if command -v jq >/dev/null 2>&1; then
+  hook session-start "$(ss A "$T/ws" compact)" | jq -e '.hookSpecificOutput.additionalContext' >/dev/null && ok || bad "session-start output is valid JSON"
+  hook gate "$(in_bash zzz "$WT" "gh pr merge 1")" | jq -e '.hookSpecificOutput.permissionDecisionReason' >/dev/null && ok || bad "gate output is valid JSON"
+fi
+# /clear: the lock follows the head to its new session id
+printf '{"session_id":"A","cwd":"%s","reason":"clear"}' "$T/ws" | "$B" hook session-end
+has "clear keeps the lock" "$("$B" head status)" "session=A"
+has "clear re-injects for the new id" "$(hook session-start "$(ss A2 "$T/ws" clear)")" "lbaton head session"
+has "lock follows the new id" "$("$B" head status)" "session=A2"
+printf '{"session_id":"other","cwd":"%s","reason":"logout"}' "$T/ws" | "$B" hook session-end
+has "another session ending keeps the lock" "$("$B" head status)" "session=A2"
+printf '{"session_id":"A2","cwd":"%s","reason":"logout"}' "$T/ws" | "$B" hook session-end
+is "head ending releases the lock" "$("$B" head status)" "free"
+has "registry updated on release" "$(cat "$L/head.md")" "Head session: none"
+
+# ---- sync-skills ----
+S="$L/skills"; A="$LBATON_SKILLS_DIR"
+mk_skill() { mkdir -p "$1/$2"; printf -- '---\nname: %s\ndescription: %s\n---\nbody\n' "${3:-$2}" "test skill" > "$1/$2/SKILL.md"; }
+mk_skill "$S" work-deploy
+mk_skill "$S" bad-name wrong
+mkdir -p "$S/empty"
+out=$("$B" sync-skills --dry-run); rc=$?
+has "dry-run would link" "$out" "would link: work-deploy"
+[ ! -e "$A/work-deploy" ] && ok || bad "dry-run created a link"
+is "problems give exit 5" "$rc" "5"
+out=$("$B" sync-skills)
+has "linked" "$out" "linked: work-deploy"
+has "name mismatch skipped" "$out" "skipped: bad-name"
+has "no SKILL.md skipped" "$out" "skipped: empty"
+[ -L "$A/work-deploy" ] && [ -f "$A/work-deploy/SKILL.md" ] && ok || bad "link resolves"
+has "second run is a no-op" "$("$B" sync-skills)" "ok: work-deploy"
+rm -rf "$S/bad-name" "$S/empty"
+# edits in the vault are visible through the link
+echo "edited" >> "$S/work-deploy/SKILL.md"
+has "edits flow through" "$(cat "$A/work-deploy/SKILL.md")" "edited"
+# conflict: a real folder with the same name
+mk_skill "$S" clash; mk_skill "$A" clash
+out=$("$B" sync-skills); has "conflict reported" "$out" "conflict: clash"
+[ ! -L "$A/clash" ] && ok || bad "conflict must not replace the real folder"
+rm -rf "$S/clash" "$A/clash"
+# adopt: a real agent skill moves into the vault and is linked back
+mk_skill "$A" legacy; echo "script" > "$A/legacy/run.sh"
+has "adopt dry-run" "$("$B" sync-skills --adopt legacy --dry-run)" "would adopt"
+[ ! -L "$A/legacy" ] && ok || bad "adopt dry-run changed things"
+out=$("$B" sync-skills --adopt legacy)
+has "adopted" "$out" "adopted: legacy"
+[ -L "$A/legacy" ] && [ -f "$S/legacy/run.sh" ] && [ -f "$A/legacy/run.sh" ] && ok || bad "adopt moved and linked"
+ls "$L/.backup" | grep -q '^legacy-' && ok || bad "adopt kept a backup"
+code 3 "adopt of a link refused" "$B" sync-skills --adopt legacy
+code 3 "adopt of nothing refused" "$B" sync-skills --adopt nope
+# prune: skill removed from the vault
+rm -rf "$S/legacy"
+has "pruned" "$("$B" sync-skills)" "pruned: legacy"
+[ ! -e "$A/legacy" ] && [ ! -L "$A/legacy" ] && ok || bad "dead link removed"
+# links that point elsewhere are never touched
+mkdir -p "$T/elsewhere/other"; ln -s "$T/elsewhere/other" "$A/other"
+"$B" sync-skills >/dev/null
+[ -L "$A/other" ] && ok || bad "foreign link was removed"
+
+# ---- launch (dry-run only; no terminal is opened) ----
+if command -v lts >/dev/null 2>&1; then
+  "$B" worker set api--fix-login status=new >/dev/null
+  out=$("$B" worker launch api--fix-login --dry-run)
+  has "launch first open uses the worker skill" "$out" "/lbaton:worker"
+  has "launch passes the session id" "$out" "--session-id $(grep '^session_id:' "$W" | cut -d' ' -f2)"
+  has "launch passes the mode" "$out" "--permission-mode auto"
+  has "launch saves resume args" "$out" "AI_CLI_ARGS = --resume"
+  "$B" worker set api--fix-login status=active autonomy=plan >/dev/null
+  out=$("$B" worker launch api--fix-login --dry-run)
+  has "relaunch resumes" "$out" "resumes with: --resume"
+  has "relaunch follows autonomy" "$out" "--permission-mode plan"
+  out=$("$B" worker launch api--fix-login --nudge --dry-run)
+  has "nudge resumes with a message" "$out" '--permission-mode plan "Head added a request to your Inbox.'
+  "$B" worker set api--fix-login status=new >/dev/null
+  hasnt "nudge is ignored on first open" "$("$B" worker launch api--fix-login --nudge --dry-run)" "Head added"
+fi
+
+code 2 "unknown command" "$B" nope
+has "help" "$("$B" help)" "lbaton worker new"
+
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" = 0 ]
