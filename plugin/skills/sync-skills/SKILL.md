@@ -59,4 +59,4 @@ You may edit custom skills in the vault when the user asks, or propose an edit w
 practice. Keep the frontmatter to `name` and `description` unless a field is needed, keep
 `description` specific about when to use the skill, and leave the user's wording alone outside the
 part you are fixing. The five core lbaton skills ship with the plugin and are not edited here;
-settings for them live in `<vault>/lbaton/config.md` and the field files.
+settings for them live in `<vault>/lbaton/config.md`.

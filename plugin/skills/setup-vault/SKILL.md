@@ -1,13 +1,14 @@
 ---
 name: setup-vault
-description: Create or adapt the knowledge base (LBVault, default ~/lbvault) so the lbaton head and worker skills can use it - the lbaton/ folder, one field file per area of work, optional local git. Use when the user invokes /lbaton:setup-vault, or asks to set up, migrate or re-check their lbaton vault.
+description: Create or adapt the knowledge base (LBVault, default ~/lbvault) so the lbaton head and worker skills can use it - the lbaton/ folder, a register of where each repo is on disk, optional local git. Use when the user invokes /lbaton:setup-vault, or asks to set up, migrate or re-check their lbaton vault.
 ---
 
 # lbaton setup-vault
 
 The vault is the user's own knowledge base: notes they wrote, organised their way. lbaton reads it
 for a jump start and writes only inside `<vault>/lbaton/`. Your job is to add that one folder and
-describe each area of the user's work in a small **field file**, without reorganising their notes.
+register where each repo lives on disk. Nothing else: do not summarise, copy or reorganise the
+user's notes.
 
 The vault path is `$LBVAULT`, default `~/lbvault`.
 
@@ -17,7 +18,7 @@ The vault path is `$LBVAULT`, default `~/lbvault`.
 lbaton vault
 ```
 
-- **`state: ready`:** check the field files against section 3. If they are complete, say that
+- **`state: ready`:** check the register against section 3. If it is complete, say that
   nothing needs doing and mention `/lbaton:critique-vault` for improving the notes themselves. Fix
   only what is missing.
 - **`state: not-set-up`:** a folder exists. List its top two levels and read enough to understand
@@ -36,39 +37,44 @@ decide.
 lbaton init
 ```
 
-This creates `lbaton/fields`, `lbaton/workers`, `lbaton/workers/archive`, `lbaton/skills` and
-`lbaton/config.md` (settings, explained inside the file). It never overwrites.
+This creates `lbaton/workers`, `lbaton/workers/archive`, `lbaton/skills`, `lbaton/repos.md` (the
+register, empty) and `lbaton/config.md` (settings, explained inside the file). It never overwrites.
 
 If `lbaton/skills/` holds empty placeholder files such as `head.md` or `worker.md`, tell the user:
 the core skills ship with the plugin and are not edited in the vault, and custom skills are folders
 (`lbaton/skills/<name>/SKILL.md`). Remove the empty placeholders only after they agree.
 
-## 3. One field file per area of work
+## 3. Register the repos
 
-A field is an area with its own repos and rules: an employer, a client, personal projects. For each:
+A **field** is a top-level folder of the vault: an area of work with its own repos, such as an
+employer, a client or personal projects. lbaton only needs to know where each field's repos are on
+disk. That is the whole register, `lbaton/repos.md`: one property per repo and no other text.
 
-```sh
-lbaton field new <name> workspace=<folder that contains the repos> repos=<a,b,c> \
-  notes=<notes to read first, relative to the vault> default_autonomy=<auto|plan>
+```yaml
+---
+repo_acme_api: ~/work/acme/api
+repo_acme_web: ~/work/acme/web
+repo_personal_notes-app: ~/code/notes-app
+---
 ```
 
-Fill the keys from what you can verify, and ask for what you cannot:
+The key is `repo_<field>_<repo>`; the value is the repo's main checkout. Add entries with:
 
-| Key | Meaning | How to find it |
-|---|---|---|
-| `workspace` | The LTS workspace folder: the directory that contains the repos | Ask, or look for where the repos live; `lts --dir <folder> ls` must list them |
-| `repos` | The repos lbaton may work in, most important first | From the user's notes and `lts ls` |
-| `notes` | Two to five notes head should read first for this field | The user's own preference and tech-stack notes |
-| `default_autonomy` | `auto` or `plan` for new workers | `auto` unless the user wants to approve plans first |
-| `gate` | Extra command patterns (regular expressions, comma-separated) that need approval here | Deploy or data commands specific to this field |
-| `gate_allow` | Patterns exempt from the gate, such as a local database | Only when the user asks |
+```sh
+lbaton repo add <field> <repo> <path>
+```
 
-Then write the body of the field file: a short orientation in plain sentences (which repo is which,
-how things are deployed, naming and review rules), linking to the user's notes with `[[wikilinks]]`
-instead of copying them. Keep it under about 30 lines. Mark anything you inferred and did not
-confirm.
+- `<field>` must match the vault folder's name and cannot contain an underscore.
+- Find the repos from the user's notes and from where they keep their code
+  (`lts --dir <folder> ls` lists the repos in a folder). Register the ones they work in; ask when
+  unsure. The user can add more later by editing the file.
+- The folder that contains a repo is its LTS workspace, so repos of one field that are worked on
+  together should sit in the same folder.
 
-Check each field: `lts --dir <workspace> ls --json` should succeed and list its repos.
+Check each one: `lts --dir <folder containing the repo> ls --json` should succeed and list it.
+
+Settings that are not about a repo (default autonomy for new workers, extra commands that need
+approval) live in `lbaton/config.md`. Leave the defaults unless the user asks.
 
 ## 4. Optional: local git
 
@@ -79,5 +85,5 @@ state (for Obsidian: `.obsidian/workspace*.json`, `.trash/`) plus `lbaton/.head.
 
 ## 5. Finish
 
-Run `lbaton vault` and `lbaton fields`, show the result, and tell the user the next steps:
+Run `lbaton vault` and `lbaton repos`, show the result, and tell the user the next steps:
 `/lbaton:sync-skills` if they have custom skills, and `/lbaton:head` to start working.

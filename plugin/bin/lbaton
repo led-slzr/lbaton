@@ -6,11 +6,12 @@
 # notes, the head lock and skill links always have the same shape.
 
 set -u
-LBATON_VERSION="0.1.0"
+LBATON_VERSION="0.2.0"
 
 VAULT="${LBVAULT:-$HOME/lbvault}"
 L="$VAULT/lbaton"
 LOCK="$L/.head.lock"
+REPOS="$L/repos.md"
 
 die()  { printf 'lbaton: %s\n' "$*" >&2; exit "${EXIT_CODE:-1}"; }
 note() { printf '%s\n' "$*" >&2; }
@@ -82,30 +83,33 @@ json_esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/
 
 # ---------- vault ----------
 
-vault_ready() { [ -d "$L/fields" ] && ls "$L/fields"/*.md >/dev/null 2>&1; }
+vault_ready() { [ -f "$REPOS" ] && [ -n "$(repos_list | head -1)" ]; }
 
 need_vault() {
   [ -d "$VAULT" ] || EXIT_CODE=3 die "no vault at $VAULT — run the setup-vault skill"
-  vault_ready     || EXIT_CODE=3 die "vault at $VAULT is not set up for lbaton (no lbaton/fields/*.md) — run the setup-vault skill"
+  vault_ready     || EXIT_CODE=3 die "vault at $VAULT is not set up for lbaton (no repos registered in lbaton/repos.md) — run the setup-vault skill"
 }
 
 cmd_vault() {
   local state="missing" nf=0 nw=0 ns=0
   if [ -d "$VAULT" ]; then state="not-set-up"; fi
   if vault_ready; then state="ready"; fi
-  [ -d "$L/fields" ]  && nf=$(find "$L/fields"  -maxdepth 1 -name '*.md' | wc -l | tr -d ' ')
+  [ -f "$REPOS" ] && nf=$(repos_list | wc -l | tr -d ' ')
   [ -d "$L/workers" ] && nw=$(find "$L/workers" -maxdepth 1 -name '*.md' | wc -l | tr -d ' ')
   [ -d "$L/skills" ]  && ns=$(find "$L/skills"  -mindepth 2 -maxdepth 2 -name SKILL.md | wc -l | tr -d ' ')
-  printf 'vault: %s\nstate: %s\nfields: %s\nworkers: %s\ncustom_skills: %s\n' "$VAULT" "$state" "$nf" "$nw" "$ns"
+  printf 'vault: %s\nstate: %s\nrepos: %s\nworkers: %s\ncustom_skills: %s\n' "$VAULT" "$state" "$nf" "$nw" "$ns"
   [ "$state" = "ready" ] || return 3
 }
 
 cmd_init() {
-  mkdir -p "$L/fields" "$L/workers/archive" "$L/skills" || die "cannot create $L"
+  mkdir -p "$L/workers/archive" "$L/skills" || die "cannot create $L"
   if [ ! -f "$L/config.md" ]; then
     cat > "$L/config.md" <<'EOF'
 ---
+default_autonomy: auto
 gate_mode: ask
+gate:
+gate_allow:
 head_stale_hours: 8
 ai_first_args: --session-id {session} -n {name} --permission-mode {mode} /lbaton:worker
 ai_resume_args: --resume {session} --permission-mode {mode}
@@ -113,6 +117,10 @@ ai_nudge_prompt: Head added a request to your Inbox. Read your worker note and h
 ---
 Settings for lbaton. Edit the values above; the notes below are for you.
 
+- `default_autonomy`: `auto` (workers start working when the task is clear) or `plan` (they plan
+  with you first). Head can still choose per worker.
+- `gate` / `gate_allow`: extra command patterns that need your approval, and patterns that never
+  do (comma-separated regular expressions), on top of the built-in list.
 - `gate_mode`: what happens when a head or worker session tries to deploy or change production data.
   `ask` prompts you, `deny` blocks and tells the session to ask you, `off` disables the gate.
 - `head_stale_hours`: a head lock with no activity for this long can be taken over without asking.
@@ -121,46 +129,53 @@ Settings for lbaton. Edit the values above; the notes below are for you.
 - `ai_nudge_prompt`: the first message a closed worker gets when head reopens it with a new request.
 EOF
   fi
+  if [ ! -f "$REPOS" ]; then
+    printf -- '---\n---\n' > "$REPOS"
+  fi
   printf '%s\n' "$L"
 }
 
-cmd_fields() {
+# The registry: lbaton/repos.md holds only "repo_<field>_<repo>: <path>" lines.
+# <field> is a top-level folder of the vault (no underscores); the folder
+# that contains the repo is its LTS workspace.
+repos_list() { # → "field<TAB>repo<TAB>path" lines
+  fm_keys "$REPOS" | awk -F'\t' '$1 ~ /^repo_[^_]+_.+/ && $2 != "" {
+    k = substr($1, 6); i = index(k, "_"); print substr(k, 1, i-1) "\t" substr(k, i+1) "\t" $2 }'
+}
+
+repo_path() { # field repo → expanded path
+  local p; p=$(fm_get "$REPOS" "repo_$1_$2")
+  [ -n "$p" ] && expand_home "$p"
+}
+
+cmd_repos() {
   need_vault
-  local f
-  for f in "$L/fields"/*.md; do
-    printf '%s\tworkspace=%s\trepos=%s\tautonomy=%s\n' "$(basename "$f" .md)" \
-      "$(fm_get "$f" workspace)" "$(fm_get "$f" repos)" "$(fm_get "$f" default_autonomy)"
+  local field repo path
+  repos_list | while IFS=$'\t' read -r field repo path; do
+    printf '%s\t%s\t%s\n' "$field" "$repo" "$path"
   done
 }
 
-field_file() { printf '%s/fields/%s.md' "$L" "$1"; }
-
-cmd_field() {
+cmd_repo() {
   local sub="${1:-}"; shift || true
   case "$sub" in
-    show) [ -f "$(field_file "${1:-}")" ] || EXIT_CODE=3 die "no field '${1:-}' — see: lbaton fields"
-          fm_keys "$(field_file "$1")" ;;
-    new)  local name="${1:-}"; shift || true
-          [ -n "$name" ] || EXIT_CODE=2 die "usage: lbaton field new <name> [key=value ...]"
-          case "$name" in *[!a-z0-9-]*) EXIT_CODE=2 die "field names use lowercase letters, digits and hyphens" ;; esac
-          mkdir -p "$L/fields"
-          local f; f=$(field_file "$name")
-          [ -e "$f" ] && EXIT_CODE=7 die "field '$name' already exists: $f"
-          cat > "$f" <<'EOF'
----
-workspace:
-repos:
-notes:
-default_autonomy: auto
-gate:
-gate_allow:
----
-What lbaton should know about this field before it looks at any code: which repo is which,
-where things are deployed, preferences. Keep it short; link to your own notes with [[wikilinks]].
-EOF
-          local kv; for kv in "$@"; do fm_set "$f" "${kv%%=*}" "${kv#*=}"; done
-          printf '%s\n' "$f" ;;
-    *) EXIT_CODE=2 die "usage: lbaton field show <name> | lbaton field new <name> [key=value ...]" ;;
+    add)
+      local field="${1:-}" repo="${2:-}" path="${3:-}"
+      [ -n "$field" ] && [ -n "$repo" ] && [ -n "$path" ] || EXIT_CODE=2 die "usage: lbaton repo add <field> <repo> <path>"
+      case "$field" in *_*|*[[:space:]:]*) EXIT_CODE=2 die "field names cannot contain underscores, spaces or colons" ;; esac
+      case "$repo" in *[[:space:]:]*) EXIT_CODE=2 die "repo names cannot contain spaces or colons" ;; esac
+      [ -d "$(expand_home "$path")" ] || EXIT_CODE=3 die "no such folder: $path"
+      mkdir -p "$L"; [ -f "$REPOS" ] || printf -- '---\n---\n' > "$REPOS"
+      fm_set "$REPOS" "repo_${field}_${repo}" "$path"
+      printf 'repo_%s_%s: %s\n' "$field" "$repo" "$path" ;;
+    remove)
+      local field="${1:-}" repo="${2:-}" tmp
+      [ -n "$field" ] && [ -n "$repo" ] || EXIT_CODE=2 die "usage: lbaton repo remove <field> <repo>"
+      [ -n "$(fm_get "$REPOS" "repo_${field}_${repo}")" ] || EXIT_CODE=3 die "not registered: $field $repo"
+      tmp=$(mktemp "${TMPDIR:-/tmp}/lbaton.XXXXXX") || die "mktemp failed"
+      grep -v "^repo_${field}_${repo}:" "$REPOS" > "$tmp"; cat "$tmp" > "$REPOS"; rm -f "$tmp"
+      echo "removed" ;;
+    *) EXIT_CODE=2 die "usage: lbaton repo add <field> <repo> <path> | lbaton repo remove <field> <repo>" ;;
   esac
 }
 
@@ -272,8 +287,12 @@ cmd_worker() {
       done
       [ -n "$field" ] && [ -n "$repos" ] && [ -n "$branch" ] && [ -n "$path" ] && [ -n "$scope" ] ||
         EXIT_CODE=2 die "usage: lbaton worker new --field F --repos R[,R] --branch B --path DIR --scope \"one line\" [--lts-id ID] [--autonomy auto|plan] [--areas ..] [--parent NAME]"
-      [ -f "$(field_file "$field")" ] || EXIT_CODE=3 die "no field '$field' — see: lbaton fields"
-      [ -n "$autonomy" ] || autonomy=$(fm_get "$(field_file "$field")" default_autonomy)
+      local r IFS_old=$IFS
+      IFS=','; for r in $repos; do IFS=$IFS_old
+        r=$(printf '%s' "$r" | tr -d ' ')
+        [ -n "$(repo_path "$field" "$r")" ] || EXIT_CODE=3 die "repo '$r' is not registered for '$field' — see: lbaton repos"
+      done; IFS=$IFS_old
+      [ -n "$autonomy" ] || autonomy=$(config_get default_autonomy auto)
       [ -n "$autonomy" ] || autonomy=auto
       case "$autonomy" in auto|plan) ;; *) EXIT_CODE=2 die "autonomy must be auto or plan" ;; esac
       [ -n "$session" ] || session=$(new_uuid)
@@ -351,8 +370,10 @@ worker_launch() {
   local field ws target session autonomy status first resume wname
   field=$(fm_get "$f" field); session=$(fm_get "$f" session_id); autonomy=$(fm_get "$f" autonomy)
   status=$(fm_get "$f" status); target=$(fm_get "$f" lts_id); [ -n "$target" ] || target=$(fm_get "$f" path)
-  ws=$(expand_home "$(fm_get "$(field_file "$field")" workspace)")
-  [ -n "$ws" ] || die "field '$field' has no workspace"
+  local first_repo; first_repo=$(fm_get "$f" repos | cut -d, -f1 | tr -d ' ')
+  ws=$(repo_path "$field" "$first_repo")
+  [ -n "$ws" ] || die "repo '$first_repo' is not registered for '$field' — see: lbaton repos"
+  ws=$(dirname "$ws")
   [ -n "$session" ] || die "worker has no session_id"
   wname=$(basename "$f" .md)
   first=$(fill "$(config_get ai_first_args '--session-id {session} -n {name} --permission-mode {mode} /lbaton:worker')" "$session" "$wname" "$autonomy")
@@ -563,20 +584,10 @@ run a database migration	(prisma +(migrate +(deploy|reset|dev)|db +(push|execute
 EOF
 }
 
-# gate_match <command> <field-or-empty> → prints "what" when gated
+# gate_match <command> → prints "what" when gated
 gate_match() {
-  local cmd="$1" field="$2" what re IFS_old extra allow p
-  if [ -n "$field" ] && [ -f "$(field_file "$field")" ]; then
-    allow=$(fm_get "$(field_file "$field")" gate_allow)
-    extra=$(fm_get "$(field_file "$field")" gate)
-  else
-    allow=""; extra=""
-    local ff
-    for ff in "$L/fields"/*.md; do
-      [ -f "$ff" ] || continue
-      p=$(fm_get "$ff" gate); [ -n "$p" ] && extra="${extra:+$extra,}$p"
-    done
-  fi
+  local cmd="$1" what re IFS_old extra allow p
+  allow=$(config_get gate_allow ""); extra=$(config_get gate "")
   IFS_old=$IFS
   if [ -n "$allow" ]; then
     IFS=','; for p in $allow; do IFS=$IFS_old
@@ -593,17 +604,15 @@ EOF
   if [ -n "$extra" ]; then
     IFS=','; for p in $extra; do IFS=$IFS_old
       p=$(printf '%s' "$p" | sed 's/^ *//; s/ *$//'); [ -n "$p" ] || continue
-      if printf '%s' "$cmd" | grep -Eq -- "$p" 2>/dev/null; then printf 'run a command this field gates (%s)' "$p"; return 0; fi
+      if printf '%s' "$cmd" | grep -Eq -- "$p" 2>/dev/null; then printf 'run a command your config gates (%s)' "$p"; return 0; fi
     done; IFS=$IFS_old
   fi
   return 1
 }
 
 cmd_gate_check() {
-  local field="" cmd=""
-  while [ $# -gt 0 ]; do case "$1" in --field) field="${2:-}"; shift 2 ;; *) cmd="$1"; shift ;; esac; done
   local what
-  if what=$(gate_match "$cmd" "$field"); then printf 'gated: %s\n' "$what"; return 4; fi
+  if what=$(gate_match "${1:-}"); then printf 'gated: %s\n' "$what"; return 4; fi
   echo "ok"
 }
 
@@ -680,7 +689,7 @@ cmd_hook() {
       if [ "$ROLE" = head ]; then
         touch "$LOCK"
         [ "$src" = startup ] && return 0
-        emit_context SessionStart "You are the lbaton head session (source: $src). Your state lives in the vault, not in this conversation: run \`lbaton workers\` and \`lbaton fields\` to reload it, and follow the lbaton head skill for every request."
+        emit_context SessionStart "You are the lbaton head session (source: $src). Your state lives in the vault, not in this conversation: run \`lbaton workers\` and \`lbaton repos\` to reload it, and follow the lbaton head skill for every request."
       elif [ "$ROLE" = worker ]; then
         emit_context SessionStart "This worktree belongs to an lbaton worker. Its brief, findings and inbox are in $WORKER_FILE — read that file before continuing, check the Inbox section for new requests from the head session, and follow the lbaton worker skill."
       fi ;;
@@ -695,12 +704,11 @@ cmd_hook() {
     gate)
       hook_role; [ "$ROLE" = none ] && return 0
       local mode; mode=$(gate_mode); [ "$mode" = off ] && return 0
-      local tool cmd field="" what=""
+      local tool cmd what=""
       tool=$(hook_str tool_name)
-      [ "$ROLE" = worker ] && field=$(fm_get "$WORKER_FILE" field)
       if [ "$tool" = Bash ]; then
         cmd=$(hook_str command)
-        what=$(gate_match "$cmd" "$field") || what=""
+        what=$(gate_match "$cmd") || what=""
         # a bare "git push" from a protected branch
         if [ -z "$what" ] && printf '%s' "$cmd" | grep -Eq '(^|[^a-z])git +push( |$)'; then
           local cwd br; cwd=$(hook_str cwd)
@@ -730,12 +738,12 @@ cmd_hook() {
 
 usage() {
   cat <<'EOF'
-lbaton — helper for the lbaton skills (head / worker sessions on LTS worktrees)
+lbaton — internal helper called by the lbaton skills and hooks
 
   lbaton vault                         is the vault ready? (exit 3 when not)
   lbaton init                          create the lbaton/ skeleton in the vault
-  lbaton fields                        list fields (workspace, repos, autonomy)
-  lbaton field show|new <name> [k=v]   read or create a field file
+  lbaton repos                         registered repos: field, repo, path
+  lbaton repo add <field> <repo> <path> | lbaton repo remove <field> <repo>
   lbaton workers [--json] [--all]      list workers (frontmatter only)
   lbaton worker new --field F --repos R --branch B --path DIR --scope "…" [--lts-id ID] [--autonomy auto|plan] [--areas …] [--parent NAME]
   lbaton worker path [DIR]             the worker note for this worktree
@@ -750,7 +758,7 @@ lbaton — helper for the lbaton skills (head / worker sessions on LTS worktrees
   lbaton head lock|unlock|status [--session ID] [--cwd DIR] [--force]
   lbaton registry                      regenerate lbaton/head.md
   lbaton sync-skills [--dry-run] [--adopt NAME] [--target DIR]
-  lbaton gate-check "<command>" [--field F]
+  lbaton gate-check "<command>"
   lbaton hook <event>                  Claude Code hook handlers
   lbaton version
 
@@ -764,8 +772,8 @@ main() {
   case "$cmd" in
     vault)       cmd_vault "$@" ;;
     init)        cmd_init "$@" ;;
-    fields)      cmd_fields "$@" ;;
-    field)       cmd_field "$@" ;;
+    repos)       cmd_repos "$@" ;;
+    repo)        cmd_repo "$@" ;;
     workers)     cmd_workers "$@" ;;
     worker)      cmd_worker "$@" ;;
     head)        cmd_head "$@" ;;

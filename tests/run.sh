@@ -24,16 +24,28 @@ code 3 "workers without vault" "$B" workers
 mkdir -p "$LBVAULT"
 has "vault not set up" "$("$B" vault)" "state: not-set-up"
 "$B" init >/dev/null
-code 3 "init alone is not ready (no field yet)" "$B" vault
-f=$("$B" field new work "workspace=$T/ws" repos=api,web default_autonomy=auto)
-is "field file path" "$f" "$L/fields/work.md"
-code 7 "field new twice" "$B" field new work
-code 2 "field bad name" "$B" field new "Bad Name"
+code 3 "init alone is not ready (no repo yet)" "$B" vault
+is "init creates an empty register" "$(cat "$L/repos.md")" "---
+---"
+mkdir -p "$T/ws/api" "$T/ws/web" "$T/ws/my_repo"
+has "repo add" "$("$B" repo add work api "$T/ws/api")" "repo_work_api: $T/ws/api"
+"$B" repo add work web "$T/ws/web" >/dev/null
+"$B" repo add work my_repo "$T/ws/my_repo" >/dev/null
+code 3 "repo add missing folder" "$B" repo add work nope "$T/ws/nope"
+code 2 "repo add field with underscore" "$B" repo add my_work api "$T/ws/api"
+code 2 "repo add missing args" "$B" repo add work
 has "vault ready" "$("$B" vault)" "state: ready"
-has "fields lists workspace" "$("$B" fields)" "workspace=$T/ws"
-has "field show" "$("$B" field show work)" "repos	api,web"
-code 3 "field show unknown" "$B" field show nope
-has "config defaults written" "$(cat "$L/config.md")" "gate_mode: ask"
+has "vault counts repos" "$("$B" vault)" "repos: 3"
+has "repos lists field, repo, path" "$("$B" repos)" "work	api	$T/ws/api"
+has "repo names may contain underscores" "$("$B" repos)" "work	my_repo	$T/ws/my_repo"
+is "register holds only repo lines" "$(grep -vc '^repo_\|^---$' "$L/repos.md")" "0"
+"$B" repo add work api "$T/ws/web" >/dev/null
+is "repo add again updates in place" "$(grep -c '^repo_work_api:' "$L/repos.md")" "1"
+"$B" repo add work api "$T/ws/api" >/dev/null
+"$B" repo remove work my_repo >/dev/null
+hasnt "repo remove" "$("$B" repos)" "my_repo"
+code 3 "repo remove unknown" "$B" repo remove work nope
+has "config defaults written" "$(cat "$L/config.md")" "default_autonomy: auto"
 
 # ---- workers ----
 is "no workers" "$("$B" workers)" "(no workers)"
@@ -43,13 +55,14 @@ out=$("$B" worker new --field work --repos api --branch fix/login --lts-id api-l
   --path "$T/ws/api-lts/fix-login" --scope 'Login fails for "quoted" emails' --areas auth)
 has "worker new prints name" "$out" "name=api--fix-login"
 has "worker new prints session" "$out" "session_id="
-has "worker inherits field autonomy" "$out" "autonomy=auto"
+has "worker gets the default autonomy" "$out" "autonomy=auto"
 W="$L/workers/api--fix-login.md"
 [ -f "$W" ] && ok || bad "worker file created"
 has "worker has sections" "$(cat "$W")" "## Inbox"
 is "worker status new" "$(grep '^status:' "$W")" "status: new"
 code 7 "worker new twice" "$B" worker new --field work --repos api --branch fix/login --path "$T/x" --scope s
 code 3 "worker new unknown field" "$B" worker new --field nope --repos api --branch a --path "$T/x" --scope s
+code 3 "worker new unregistered repo" "$B" worker new --field work --repos api,ghost --branch a --path "$T/x" --scope s
 code 2 "worker new missing args" "$B" worker new --field work
 code 2 "worker new bad autonomy" "$B" worker new --field work --repos api --branch b --path "$T/x" --scope s --autonomy yolo
 "$B" worker new --field work --repos api,web --branch feat/search --path "$T/ws/api+web-lts/feat-search" --scope "Search page" --autonomy plan >/dev/null
@@ -157,12 +170,13 @@ free "terraform plan"
 free "kubectl get pods"
 free "ls migrations/"
 free "grep -r immigrate src"
-"$B" field new ops "workspace=$T/ops" "gate=make +release, ./scripts/ship" "gate_allow=psql .*localhost" >/dev/null
-"$B" gate-check "make release" --field ops >/dev/null 2>&1; is "field gate pattern" "$?" "4"
-"$B" gate-check "make test" --field ops >/dev/null 2>&1; is "field gate leaves others" "$?" "0"
-"$B" gate-check "psql -h localhost dev" --field ops >/dev/null 2>&1; is "field gate_allow exempts" "$?" "0"
-"$B" gate-check "psql -h prod.db" --field ops >/dev/null 2>&1; is "gate_allow is narrow" "$?" "4"
-"$B" gate-check "psql -h localhost dev" --field work >/dev/null 2>&1; is "gate_allow is per field" "$?" "4"
+sed -i.bak -e 's|^gate:.*|gate: make +release, ./scripts/ship|' -e 's|^gate_allow:.*|gate_allow: psql .*localhost|' "$L/config.md"; rm -f "$L/config.md.bak"
+"$B" gate-check "make release" >/dev/null 2>&1; is "config gate pattern" "$?" "4"
+"$B" gate-check "make test" >/dev/null 2>&1; is "config gate leaves others" "$?" "0"
+"$B" gate-check "psql -h localhost dev" >/dev/null 2>&1; is "gate_allow exempts" "$?" "0"
+"$B" gate-check "psql -h prod.db" >/dev/null 2>&1; is "gate_allow is narrow" "$?" "4"
+sed -i.bak -e 's|^gate:.*|gate:|' -e 's|^gate_allow:.*|gate_allow:|' "$L/config.md"; rm -f "$L/config.md.bak"
+"$B" gate-check "make release" >/dev/null 2>&1; is "gate pattern removed" "$?" "0"
 
 # ---- hooks ----
 hook() { printf '%s' "$2" | "$B" hook "$1"; }

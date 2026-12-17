@@ -6,7 +6,7 @@
   "plugins": [
     {
       "name": "lbaton",
-      "description": "Skills (head, worker, setup-vault, critique-vault, sync-skills), hooks and a helper CLI that hand each task to a worker session in its own LTS worktree. Requires the lts binary (v3.3+) on PATH.",
+      "description": "Skills (head, worker, setup-vault, critique-vault, sync-skills), and hooks that hand each task to a worker session in its own LTS worktree. Requires the lts binary (v3.3+) on PATH.",
       "source": "./plugin",
       "category": "development"
     }

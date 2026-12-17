@@ -5,7 +5,7 @@ knowledge base for context, and hands the task to a *worker* session in its own 
 a written brief. If a worker already covers that part of the code, head reuses it instead of
 starting from zero. You talk to the worker; head stays small.
 
-lbaton is a set of [Agent Skills](https://agentskills.io), a few hooks and a small helper CLI. It
+lbaton is a set of [Agent Skills](https://agentskills.io) plus a few hooks. It
 uses [LTS](https://github.com/led-slzr/lts) for git worktrees and a folder of your notes (the
 *vault*) for context. It is built for Claude Code first; the skills and the worker notes work in
 other agents with fewer automatic parts ([details](docs/other-agents.md)).
@@ -44,7 +44,7 @@ or inside Claude Code:
 Then, in a new session:
 
 ```
-/lbaton:setup-vault     once: point lbaton at your notes and describe each area of work
+/lbaton:setup-vault     once: point lbaton at your notes and tell it where your repos are
 /lbaton:head            start a head session and give it work
 ```
 
@@ -54,7 +54,7 @@ Then, in a new session:
 |---|---|
 | `/lbaton:head` | Triage each request, then reuse a worker or create one (LTS worktree + brief) and hand over. Also cleans up merged worktrees and their notes. |
 | `/lbaton:worker` | Runs in the worktree. Reads the brief, verifies it, then works with you. Starts on its own when the task is clear; plans with you first when it is not. |
-| `/lbaton:setup-vault` | Creates or adapts the vault: the `lbaton/` folder and one *field* file per area of work. |
+| `/lbaton:setup-vault` | Creates or adapts the vault: the `lbaton/` folder and a register of where each repo is on disk. |
 | `/lbaton:critique-vault` | Read-only review of your notes: duplicates, contradictions, gaps, stale notes. Writes only when you ask. |
 | `/lbaton:sync-skills` | Links your own skills from `<vault>/lbaton/skills/` into the agent, so you edit them where your notes are. |
 
@@ -66,10 +66,11 @@ Your notes stay yours: human-written, organised your way, read-only for lbaton. 
 folder and writes only there.
 
 ```
-~/lbvault/                     your notes (any structure; $LBVAULT overrides the path)
+~/lbvault/                     your notes; each top-level folder is a field (an area of work)
+├── acme/ …                    written by you, read by lbaton
 └── lbaton/
+    ├── repos.md               where each repo is on disk: repo_<field>_<repo>: <path>
     ├── config.md              settings
-    ├── fields/<field>.md      one per area of work: LTS workspace, repos, notes to read first, rules
     ├── workers/<repo>--<branch>.md    one per worker: brief, findings, inbox, log
     ├── workers/archive/       finished workers, kept as context for future ones
     ├── skills/<name>/SKILL.md your own skills
@@ -83,26 +84,19 @@ and the running system, and to write down what they verified. See [docs/vault.md
 
 - **One head.** A lock stops a second head session from creating duplicate workers.
 - **Workers ask before shipping.** In head and worker sessions a hook stops merges to protected
-  branches, deploys, migrations and SQL clients, and asks you. Add your own patterns per field.
+  branches, deploys, migrations and SQL clients, and asks you. Add your own patterns in the config.
   Other sessions are not affected.
 - **Autonomy per worker.** Head starts a worker in `auto` mode when the task is clear and in `plan`
   mode when it is vague or risky. You can switch at any time.
 - **Your notes are protected.** Edits to the vault outside `lbaton/` need your confirmation.
 - **Nothing is hidden.** Every worker's brief, findings and log are plain Markdown in your vault.
 
-## The helper
+## How it is built
 
-The plugin ships `lbaton`, a dependency-free shell script the skills call so that notes, the lock
-and links always have the same shape. You can use it yourself:
-
-```sh
-lbaton workers                      # what each worker covers
-lbaton worker show <name>           # its full note
-lbaton worker launch <name>         # open or resume its session through LTS
-lbaton head status
-lbaton gate-check "git push origin main"
-lbaton help
-```
+Everything you interact with is a skill or a Markdown file in your vault. The plugin also bundles
+a small shell script, `lbaton`, that the skills and hooks call for the mechanical parts (creating
+a worker note, the one-head lock, linking skills, checking a command against the gate), so those
+happen the same way every time. You never need to run it yourself.
 
 ## Development
 

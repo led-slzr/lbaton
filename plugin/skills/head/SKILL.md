@@ -40,13 +40,18 @@ and take over with `--force` only when they say so (or when they confirm the oth
 ## 2. Load the index (cheap, every time you start or reload)
 
 ```sh
-lbaton fields          # each field: LTS workspace folder, repos, default autonomy
+lbaton repos           # field, repo, path on disk (one line per registered repo)
 lbaton workers         # each active worker: scope, areas, status, branch
 ```
 
-Then read `<vault>/lbaton/fields/<field>.md` for the fields in play, and only the notes it lists
-under `notes:`. Do not read the whole vault. The vault is the user's own notes: a jump start that
-may be incomplete or out of date. Code, databases and live systems are the truth.
+A **field** is a top-level folder of the vault (an employer, a client, personal projects), and
+`<vault>/<field>/` holds the user's notes about it. The folder that contains a repo is its LTS
+**workspace**: for `~/work/acme/api` that is `~/work/acme`.
+
+When a request comes in, list `<vault>/<field>/` and read the few notes that bear on it, starting
+with preferences and tech or deployment notes. Do not read the whole vault. The notes are the
+user's own: a jump start that may be incomplete or out of date. Code, databases and live systems
+are the truth.
 
 Everything outside `<vault>/lbaton/` is read-only unless the user explicitly asks you to change it.
 
@@ -73,12 +78,13 @@ which you chose and why in one sentence, and continue.
 
 **Autonomy** for a new worker: `auto` (works without asking; deploys and live-data changes stay
 gated) when the task is clear, `plan` (plans and discusses first) when the request is vague, needs
-design decisions, or the blast radius is large. Default to the field's `default_autonomy`.
+design decisions, or the blast radius is large. Otherwise leave `--autonomy` out and the default
+from `<vault>/lbaton/config.md` applies.
 
 ## 4. New worker
 
 1. Pick a branch name in the repo's convention (`fix/…`, `feat/…`, `chore/…`). Never rename
-   branches or directories later; follow the naming rules in the field file.
+   branches or directories later; follow the naming rules in the user's notes for that field.
 2. Preview, then create. Run the create in the background if you can and write the brief meanwhile:
 
    ```sh

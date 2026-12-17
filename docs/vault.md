@@ -4,37 +4,27 @@ The vault is a folder of your own notes. lbaton reads it for orientation and wri
 its `lbaton/` subfolder. The path is `$LBVAULT`, default `~/lbvault`. It works well as an Obsidian
 vault, but any folder of Markdown files will do.
 
-## Field files
+## Fields and the repo register
 
-A field is an area of work with its own repos and rules: an employer, a client, your personal
-projects. `lbaton/fields/<field>.md` tells head where that work lives.
+A **field** is a top-level folder of your vault: an area of work with its own repos, such as an
+employer, a client or your personal projects. Your notes about it stay in that folder, written
+your way. lbaton reads the ones that bear on a request, starting with preferences and tech notes.
 
-```markdown
+The only thing lbaton adds is where each repo is on disk. `lbaton/repos.md` is that register and
+nothing else: one property per repo.
+
+```yaml
 ---
-workspace: ~/work/acme
-repos: api, web
-notes: acme/preferences.md, acme/tech stack.md
-default_autonomy: auto
-gate: make +release
-gate_allow: psql .*localhost
+repo_acme_api: ~/work/acme/api
+repo_acme_web: ~/work/acme/web
+repo_personal_notes-app: ~/code/notes-app
 ---
-Acme is the day job. `api` is the backend, `web` is the customer site …
 ```
 
-| Key | Meaning |
-|---|---|
-| `workspace` | The LTS workspace: the folder that contains the repos |
-| `repos` | Repos lbaton may work in, most important first |
-| `notes` | The few notes head reads first for this field, relative to the vault |
-| `default_autonomy` | `auto` or `plan` for new workers |
-| `gate` | Extra commands that need your approval here: comma-separated regular expressions |
-| `gate_allow` | Commands exempt from the gate here, such as a local database |
-
-The text below the frontmatter is a short orientation in your own words. Link to your notes
-instead of copying them.
-
-Frontmatter is deliberately flat (`key: value`, one line each) so the helper can read it without a
-YAML parser.
+The key is `repo_<field>_<repo>` and the value is the repo's main checkout. `<field>` is the vault
+folder's name and cannot contain an underscore. The folder that contains a repo is its LTS
+workspace, so repos you work on together should sit side by side. Edit the file directly to add or
+remove a repo.
 
 ## Worker notes
 
@@ -61,6 +51,9 @@ and a new worker for similar work names it as `parent`.
 
 | Key | Default | Meaning |
 |---|---|---|
+| `default_autonomy` | `auto` | `auto`: workers start when the task is clear. `plan`: they plan with you first. Head can still choose per worker |
+| `gate` | empty | Extra commands that need your approval: comma-separated regular expressions |
+| `gate_allow` | empty | Commands exempt from the gate, such as a local database |
 | `gate_mode` | `ask` | `ask` prompts you, `deny` blocks and tells the session to ask you in chat, `off` disables the gate |
 | `head_stale_hours` | `8` | A head lock idle for this long can be taken over without asking |
 | `ai_first_args` | `--session-id {session} -n {name} --permission-mode {mode} /lbaton:worker` | Arguments for a worker's first open |
@@ -73,8 +66,7 @@ In head and worker sessions these need your approval: merging a pull request, pu
 protected branch or force-pushing, deploy commands (Railway, Vercel, Netlify, Fly, Wrangler,
 Firebase, CDK, Pulumi, Serverless), infrastructure changes (Terraform, kubectl, Helm), AWS calls
 that change services, package and image publishing, SQL clients and database migrations, and tools
-from connected services that run SQL or deploy. Check any command with
-`lbaton gate-check "<command>" [--field <field>]`.
+from connected services that run SQL or deploy. Add your own with `gate` in `config.md`.
 
 The gate is a safety net for honest mistakes, not a security boundary: it matches command text.
 
@@ -85,11 +77,11 @@ Keep them in `lbaton/skills/<name>/SKILL.md`, one folder each, with any scripts 
 live at once. Names are plain: `<field>-<action>` for a skill tied to one field (`acme-deploy`), or
 just an action when it applies everywhere (`create-agendas`).
 
-To move a skill you already have into the vault: `lbaton sync-skills --adopt <name>`. A dated
-backup is kept under `lbaton/.backup/`.
+To move a skill you already have into the vault, ask `/lbaton:sync-skills` to adopt it by name. A
+dated backup is kept under `lbaton/.backup/`.
 
 The five core skills ship with the plugin and are updated with it. Change their behaviour through
-the field files and `config.md`, not by editing them.
+`config.md`, not by editing them.
 
 ## Version control
 

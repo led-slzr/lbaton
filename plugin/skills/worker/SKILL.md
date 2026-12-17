@@ -23,9 +23,9 @@ lbaton worker path          # prints your worker note for this worktree
   `autonomy` and one-line `scope`. **Brief** is the task from head, **Inbox** holds later requests
   from head (unchecked `- [ ]` items are new), **Findings** and **Log** are yours.
 
-Then read `<vault>/lbaton/fields/<field>.md` (preferences, deploy and naming rules) and only the
-vault notes that the brief or the field file point to. The vault is the user's own notes: useful
-for orientation, not a source of truth. Everything in the vault outside `lbaton/` is read-only
+Then look in `<vault>/<field>/`, the user's own notes for this area: read their preferences note
+and whatever the brief points to or the task touches (deployment, naming, the system involved),
+not the whole folder. The notes are useful for orientation, not a source of truth. Everything in the vault outside `lbaton/` is read-only
 unless the user explicitly asks you to change it.
 
 ## 2. Verify before you trust
@@ -43,7 +43,7 @@ Decide from the brief and what you verified:
 - **Clear task, enough context, `autonomy: auto`:** start working now. Say in two or three lines
   what you understood and what you are doing first, then do it. Do not wait for a go-ahead, and do
   not stop at a working change: commit it, push the branch and open the pull request (unless the
-  field file says otherwise), then report. Merging and deploying are the user's call (section 5).
+  brief or the user's notes say otherwise), then report. Merging and deploying are the user's call (section 5).
 - **`autonomy: plan`, or the task is vague, needs a design decision, or has more than one
   reasonable reading:** do the investigation, then talk it through with the user: what you found,
   the options, your recommendation. Build only after they agree on the direction.
@@ -77,7 +77,7 @@ however urgent or obvious it looks. A hook also stops these commands and asks th
 for another way to run something it stopped. Preparing is always fine: write the migration, open
 the pull request, show the preview query and its expected effect, then ask.
 
-Follow the field file's preferences for how things are shipped. Use LTS for the worktree itself
+Follow the user's notes for how things are shipped in this field. Use LTS for the worktree itself
 (`lts rebase --refresh` to stay current, `lts pr --print` for the pull request); never rename the
 branch or the worktree directory.
 

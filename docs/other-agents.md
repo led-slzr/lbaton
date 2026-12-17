@@ -1,8 +1,8 @@
 # Using lbaton outside Claude Code
 
 The skills are plain [Agent Skills](https://agentskills.io): a folder with a `SKILL.md` that uses
-only the portable `name` and `description` fields. The worker notes and the `lbaton` helper are
-plain files and a shell script. Those parts work anywhere.
+only the portable `name` and `description` fields. The worker notes are plain files, and the
+bundled `lbaton` script the skills call is plain shell. Those parts work anywhere.
 
 ```sh
 bash install.sh --target <your agent's skills folder>
