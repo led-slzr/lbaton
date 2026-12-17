@@ -313,6 +313,8 @@ is "adopted worker keeps the session" "$(grep '^session_id:' "$AW")" "session_id
 is "adopted worker gets the lts id" "$(grep '^lts_id:' "$AW")" "lts_id: api-lts/feat-manual"
 has "adopted worker records areas" "$(grep '^areas:' "$AW")" "new.txt"
 has "adopt is logged" "$(cat "$AW")" "adopted: this worktree was created by hand"
+has "adopt seeds the brief" "$(sed -n '/^## Brief/,/^## Findings/p' "$AW")" "**Adopted.** The user created this worktree by hand"
+is "sections intact after adopt" "$(grep -c '^## ' "$AW")" "4"
 code 7 "adopt twice" "$B" worker adopt --cwd "$T/ws/api-lts/feat-manual" --scope s
 hasnt "unmanaged drops adopted worktrees" "$("$B" unmanaged)" "feat/manual"
 has "registry lists the adopted worker" "$(cat "$L/head.md")" "[[api--feat-manual]]"

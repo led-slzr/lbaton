@@ -25,9 +25,12 @@ lbaton worker path          # prints your worker note for this worktree
   lbaton worker adopt --scope "<one line describing the work>" --session "${CLAUDE_SESSION_ID}"
   ```
 
-  Write a short **Brief** in the new note from what you can see and what the user has said in this
-  conversation (task, state of the work so far, anything still open), then continue from step 2.
-  If the scope is not clear from the work, ask the user for one line. If the skill was not invoked
+  Adopt seeds the Brief with one line. Add to it now, before anything else: what the work appears
+  to be, how far along it is, and what looks unfinished, from what you can see and what the user
+  has said. Then continue from step 2, with one difference in step 3: **this is the user's own work
+  in progress, so do not continue it on your own.** Summarise what you found and ask what they want
+  next, even in auto mode, unless they already said in this conversation what to do. If the scope
+  is not clear from the work, ask the user for one line. If the skill was not invoked
   by the user (for example a hook mentioned it), do not adopt: say there is no worker here and
   continue as a normal session. Exit 4 from adopt means this is the repo's main checkout: say so
   and do not work on a branch there.

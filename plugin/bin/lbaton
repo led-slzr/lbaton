@@ -6,7 +6,7 @@
 # notes, the head lock and skill links always have the same shape.
 
 set -u
-LBATON_VERSION="0.3.0"
+LBATON_VERSION="0.3.1"
 
 VAULT="${LBVAULT:-$HOME/lbvault}"
 L="$VAULT/lbaton"
@@ -425,6 +425,12 @@ EOF
   file=$(printf '%s\n' "$out" | sed -n 's/^file=//p'); name=$(printf '%s\n' "$out" | sed -n 's/^name=//p')
   mode=$(printf '%s\n' "$out" | sed -n 's/^autonomy=//p')
   fm_set "$file" status active
+  # Seed the Brief so the note is never empty; the worker adds the rest
+  local seed tmp
+  seed="**Adopted.** The user created this worktree by hand and ran the worker skill in it on $(now). Head did not write a brief. State at adoption: branch \`$br\`, $(printf '%s' "$areas" | grep -c . | tr -d ' ') changed file(s)${areas:+: $areas}."
+  tmp=$(mktemp "${TMPDIR:-/tmp}/lbaton.XXXXXX") || die "mktemp failed"
+  LB_VAL="$seed" awk 'BEGIN { s = ENVIRON["LB_VAL"] } { print } $0 == "## Brief" && !done { print ""; print s; done = 1 }' "$file" > "$tmp" && cat "$tmp" > "$file"
+  rm -f "$tmp"
   section_append "$file" Log "- $(now) — adopted: this worktree was created by hand and became a worker when the user ran the worker skill"
   # reopening the worktree from LTS continues this conversation
   if command -v lts >/dev/null 2>&1; then
