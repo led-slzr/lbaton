@@ -82,6 +82,8 @@ and the running system, and to write down what they verified. See [docs/vault.md
 
 ## Staying in control
 
+- **Your manual worktrees stay yours.** Head sees worktrees you created by hand and warns you when
+  a request overlaps one, but never touches them. Run `/lbaton:worker` inside one to make it a worker.
 - **One head.** A lock stops a second head session from creating duplicate workers.
 - **Workers ask before shipping.** In head and worker sessions a hook stops merges to protected
   branches, deploys, migrations and SQL clients, and asks you. Add your own patterns in the config.

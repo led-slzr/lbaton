@@ -294,6 +294,29 @@ if command -v lts >/dev/null 2>&1; then
   hasnt "nudge is ignored on first open" "$("$B" worker launch api--fix-login --nudge --dry-run)" "Head added"
 fi
 
+# ---- worktrees created by hand: head only sees them; the worker skill adopts them ----
+R="$T/ws/api"; git init -q -b main "$R" && echo a > "$R/a.txt" && git -C "$R" add . && git -C "$R" -c user.name=t -c user.email=t@t commit -qm init
+mkdir -p "$T/ws/api-lts"; git -C "$R" worktree add -q -b feat/manual "$T/ws/api-lts/feat-manual"
+echo b > "$T/ws/api-lts/feat-manual/new.txt"; echo c >> "$T/ws/api-lts/feat-manual/a.txt"
+out=$("$B" unmanaged)
+has "unmanaged lists the manual worktree" "$out" "work	api	feat/manual	$T/ws/api-lts/feat-manual"
+has "unmanaged lists its changed files" "$out" "a.txt, new.txt"
+hasnt "unmanaged skips the main checkout" "$out" "	main	"
+code 2 "adopt needs a scope" "$B" worker adopt --cwd "$T/ws/api-lts/feat-manual"
+code 4 "adopt refuses the main checkout" "$B" worker adopt --cwd "$R" --scope s
+code 3 "adopt outside git" "$B" worker adopt --cwd "$T" --scope s
+out=$("$B" worker adopt --cwd "$T/ws/api-lts/feat-manual" --scope "Manual feature" --session S1)
+has "adopt creates the note" "$out" "name=api--feat-manual"
+AW="$L/workers/api--feat-manual.md"
+is "adopted worker is active" "$(grep '^status:' "$AW")" "status: active"
+is "adopted worker keeps the session" "$(grep '^session_id:' "$AW")" "session_id: S1"
+is "adopted worker gets the lts id" "$(grep '^lts_id:' "$AW")" "lts_id: api-lts/feat-manual"
+has "adopted worker records areas" "$(grep '^areas:' "$AW")" "new.txt"
+has "adopt is logged" "$(cat "$AW")" "adopted: this worktree was created by hand"
+code 7 "adopt twice" "$B" worker adopt --cwd "$T/ws/api-lts/feat-manual" --scope s
+hasnt "unmanaged drops adopted worktrees" "$("$B" unmanaged)" "feat/manual"
+has "registry lists the adopted worker" "$(cat "$L/head.md")" "[[api--feat-manual]]"
+
 code 2 "unknown command" "$B" nope
 has "help" "$("$B" help)" "lbaton worker new"
 

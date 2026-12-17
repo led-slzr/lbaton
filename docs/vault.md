@@ -41,6 +41,10 @@ remove a repo.
 Head decides between reusing and creating a worker from `scope` and `areas` alone, so it never has
 to read every note in full. `lbaton/head.md` is regenerated from the worker notes.
 
+A worktree you created yourself with LTS is not a worker. Head notices it and tells you when a
+request overlaps it, but never touches or messages it. Running `/lbaton:worker` inside it turns it
+into a worker with its own note.
+
 `status` is `new` (created, not opened yet), `active`, `idle`, `shipped` or `archived`. A worker
 is reused only while its branch is unmerged. After the merge its note moves to `workers/archive/`
 and a new worker for similar work names it as `parent`.

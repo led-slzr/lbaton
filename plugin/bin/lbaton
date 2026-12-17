@@ -6,7 +6,7 @@
 # notes, the head lock and skill links always have the same shape.
 
 set -u
-LBATON_VERSION="0.2.1"
+LBATON_VERSION="0.3.0"
 
 VAULT="${LBVAULT:-$HOME/lbvault}"
 L="$VAULT/lbaton"
@@ -348,10 +348,91 @@ cmd_worker() {
       fm_set "$f" status archived; fm_set "$f" updated "$(now)"
       mv "$f" "$L/workers/archive/" || die "could not archive $f"
       printf '%s\n' "$L/workers/archive/$(basename "$f")" ;;
+    adopt)
+      worker_adopt "$@" ;;
     launch)
       worker_launch "$@" ;;
     *) EXIT_CODE=2 die "usage: lbaton worker new|path|show|set|inbox|log|archive|launch ..." ;;
   esac
+}
+
+# Files a worktree has changed: commits not on the main checkout's branch,
+# plus uncommitted and untracked work.
+wt_changed_files() { # worktree main-checkout
+  local base
+  base=$(git -C "$2" symbolic-ref --short -q HEAD 2>/dev/null) || base=""
+  {
+    [ -n "$base" ] && git -C "$1" diff --name-only "$base...HEAD" 2>/dev/null
+    git -C "$1" status --porcelain 2>/dev/null | sed 's/^...//'
+  } | grep -v '__pycache__\|node_modules' | sort -u
+}
+
+# LTS/git worktrees of registered repos that have no worker note. Head uses
+# this to notice work the user started by hand. It only reports.
+cmd_unmanaged() {
+  need_vault
+  local field repo path wt br files n
+  repos_list | while IFS=$'\t' read -r field repo path; do
+    path=$(expand_home "$path"); [ -d "$path" ] || continue
+    git -C "$path" worktree list --porcelain 2>/dev/null | awk '
+      /^worktree / { wt = substr($0, 10) } /^branch / { br = substr($0, 8); sub(/^refs\/heads\//, "", br) }
+      /^$/ { if (wt != "") print wt "\t" br; wt = ""; br = "" } END { if (wt != "") print wt "\t" br }' |
+    while IFS=$'\t' read -r wt br; do
+      [ "$(real "$wt")" = "$(real "$path")" ] && continue          # the main checkout
+      [ -d "$wt" ] || continue
+      worker_for_cwd "$wt" >/dev/null 2>&1 && continue             # already an lbaton worker
+      files=$(wt_changed_files "$wt" "$path")
+      n=$(printf '%s' "$files" | grep -c . || true)
+      printf '%s\t%s\t%s\t%s\n  changed files (%s): %s\n' "$field" "$repo" "${br:-detached}" "$wt" "$n" \
+        "$(printf '%s' "$files" | head -15 | paste -sd, - | sed 's/,/, /g')"
+    done
+  done
+}
+
+# Turn the worktree you are in into an lbaton worker: only ever run because
+# the user invoked the worker skill there.
+worker_adopt() {
+  need_vault
+  local dir="$PWD" session="" scope="" autonomy="" a
+  while [ $# -gt 0 ]; do
+    a="$1"; shift
+    case "$a" in --session) session="${1:-}"; shift ;; --scope) scope="${1:-}"; shift ;;
+      --autonomy) autonomy="${1:-}"; shift ;; --cwd) dir="${1:-}"; shift ;;
+      *) EXIT_CODE=2 die "usage: lbaton worker adopt --scope \"one line\" [--session ID] [--autonomy auto|plan] [--cwd DIR]" ;; esac
+  done
+  local f; if f=$(worker_for_cwd "$dir"); then EXIT_CODE=7 die "this worktree already has a worker note: $f"; fi
+  local top common main br field="" repo="" path fr rr pp
+  top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || EXIT_CODE=3 die "$dir is not inside a git worktree"
+  common=$(cd "$top" && git rev-parse --git-common-dir 2>/dev/null) || die "cannot find the repository of $top"
+  case "$common" in /*) ;; *) common="$top/$common" ;; esac
+  main=$(real "$(dirname "$common")")
+  [ "$(real "$top")" != "$main" ] || EXIT_CODE=4 die "this is the repo's main checkout, not a worktree — work on a branch happens in an LTS worktree"
+  while IFS=$'\t' read -r fr rr pp; do
+    if [ "$(real "$(expand_home "$pp")")" = "$main" ]; then field="$fr"; repo="$rr"; fi
+  done <<EOF
+$(repos_list)
+EOF
+  [ -n "$field" ] || EXIT_CODE=3 die "repo $main is not in the register — add it first: lbaton repo add <field> <repo> $main"
+  br=$(git -C "$top" branch --show-current 2>/dev/null); [ -n "$br" ] || EXIT_CODE=3 die "the worktree is on a detached HEAD; check out a branch first"
+  [ -n "$scope" ] || EXIT_CODE=2 die "give the scope: lbaton worker adopt --scope \"one line\""
+  session=$(norm_session "$session")
+  local areas; areas=$(wt_changed_files "$top" "$main" | head -8 | paste -sd, - | sed 's/,/, /g')
+  set -- --field "$field" --repos "$repo" --branch "$br" --path "$top" --scope "$scope" --session "$session" \
+    --lts-id "$(basename "$(dirname "$top")")/$(basename "$top")" --areas "$areas"
+  [ -n "$autonomy" ] && set -- "$@" --autonomy "$autonomy"
+  local out file name mode
+  out=$(cmd_worker new "$@") || exit $?
+  file=$(printf '%s\n' "$out" | sed -n 's/^file=//p'); name=$(printf '%s\n' "$out" | sed -n 's/^name=//p')
+  mode=$(printf '%s\n' "$out" | sed -n 's/^autonomy=//p')
+  fm_set "$file" status active
+  section_append "$file" Log "- $(now) — adopted: this worktree was created by hand and became a worker when the user ran the worker skill"
+  # reopening the worktree from LTS continues this conversation
+  if command -v lts >/dev/null 2>&1; then
+    lts --dir "$(dirname "$main")" config set AI_CLI_ARGS -w "$top" \
+      --value "$(fill "$(config_get ai_resume_args '--resume {session} --permission-mode {mode}')" "$session" "$name" "$mode")" >/dev/null 2>&1 || true
+  fi
+  cmd_registry >/dev/null
+  printf '%s\n' "$out"
 }
 
 fill() { # template session name mode
@@ -747,6 +828,8 @@ lbaton — internal helper called by the lbaton skills and hooks
   lbaton workers [--json] [--all]      list workers (frontmatter only)
   lbaton worker new --field F --repos R --branch B --path DIR --scope "…" [--lts-id ID] [--autonomy auto|plan] [--areas …] [--parent NAME]
   lbaton worker path [DIR]             the worker note for this worktree
+  lbaton worker adopt --scope "…" [--session ID]   make the worktree you are in a worker
+  lbaton unmanaged                     worktrees of registered repos that have no worker note
   lbaton worker show <name>
   lbaton worker set <name> key=value … update frontmatter
   lbaton worker inbox <name> "text"    add a request from head
@@ -778,6 +861,7 @@ main() {
     worker)      cmd_worker "$@" ;;
     head)        cmd_head "$@" ;;
     registry)    cmd_registry "$@" ;;
+    unmanaged)   cmd_unmanaged "$@" ;;
     sync-skills) cmd_sync_skills "$@" ;;
     gate-check)  cmd_gate_check "$@" ;;
     hook)        cmd_hook "$@" ;;

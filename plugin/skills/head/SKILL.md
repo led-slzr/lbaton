@@ -42,6 +42,7 @@ and take over with `--force` only when they say so (or when they confirm the oth
 ```sh
 lbaton repos           # field, repo, path on disk (one line per registered repo)
 lbaton workers         # each active worker: scope, areas, status, branch
+lbaton unmanaged       # worktrees the user created by hand (no worker note) and the files they changed
 ```
 
 A **field** is a top-level folder of the vault (an employer, a client, personal projects), and
@@ -73,12 +74,21 @@ Then pick one:
 |---|---|
 | An active worker's scope and areas already cover it, and its branch is not merged | **Reuse** (step 5) |
 | A worker covered it but its branch is merged or the worker is archived | **New** worker with `--parent <old-name>` (step 4) |
+| A worktree from `lbaton unmanaged` already changes the same files or is clearly the same task | **Tell the user and ask** (see below) |
 | Nothing covers it | **New** worker (step 4) |
 | It is a question you can answer from the vault or a quick look | Just answer |
 
 Check merge state with `lts --dir <workspace> status --all --json` (state, ahead/behind,
 `dangerous_to_delete`) before choosing reuse. When it is a close call between reuse and new, say
 which you chose and why in one sentence, and continue.
+
+**Worktrees the user made by hand.** They are the user's own work in progress, not workers. You
+may read them to judge overlap, and that is all: never message a session running there, write an
+Inbox, open it, or change anything in it. When one overlaps the request, say which worktree and
+which files, and ask the user to pick: continue there themselves (running `/lbaton:worker` in that
+worktree turns it into a worker you can then hand requests to), or have you create a separate
+worker anyway, knowing the two branches will touch the same files. Worktrees that do not overlap
+need no mention.
 
 **Autonomy** for a new worker: `auto` (works without asking; deploys and live-data changes stay
 gated) when the task is clear, `plan` (plans and discusses first) when the request is vague, needs
