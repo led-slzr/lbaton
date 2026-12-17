@@ -48,6 +48,10 @@ A **field** is a top-level folder of the vault (an employer, a client, personal 
 `<vault>/<field>/` holds the user's notes about it. The folder that contains a repo is its LTS
 **workspace**: for `~/work/acme/api` that is `~/work/acme`.
 
+If a request is about a repo that is not in the register, find it on disk, tell the user in one
+line which path you are registering, and run `lbaton repo add <field> <repo> <path>`. The user
+should never have to edit the register by hand for this.
+
 When a request comes in, list `<vault>/<field>/` and read the few notes that bear on it, starting
 with preferences and tech or deployment notes. Do not read the whole vault. The notes are the
 user's own: a jump start that may be incomplete or out of date. Code, databases and live systems

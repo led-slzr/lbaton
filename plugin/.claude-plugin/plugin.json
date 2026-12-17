@@ -1,6 +1,6 @@
 {
   "name": "lbaton",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Pass the baton between AI sessions: a head session triages each request against your knowledge base and hands it to a worker session in its own LTS git worktree, reusing workers that already cover the scope. Requires the lts CLI v3.3+ on PATH.",
   "author": { "name": "Led Salazar" },
   "homepage": "https://github.com/led-slzr/lbaton",

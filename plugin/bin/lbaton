@@ -6,7 +6,7 @@
 # notes, the head lock and skill links always have the same shape.
 
 set -u
-LBATON_VERSION="0.2.0"
+LBATON_VERSION="0.2.1"
 
 VAULT="${LBVAULT:-$HOME/lbvault}"
 L="$VAULT/lbaton"
@@ -83,11 +83,11 @@ json_esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/
 
 # ---------- vault ----------
 
-vault_ready() { [ -f "$REPOS" ] && [ -n "$(repos_list | head -1)" ]; }
+vault_ready() { [ -f "$REPOS" ]; }
 
 need_vault() {
   [ -d "$VAULT" ] || EXIT_CODE=3 die "no vault at $VAULT — run the setup-vault skill"
-  vault_ready     || EXIT_CODE=3 die "vault at $VAULT is not set up for lbaton (no repos registered in lbaton/repos.md) — run the setup-vault skill"
+  vault_ready     || EXIT_CODE=3 die "vault at $VAULT is not set up for lbaton (no lbaton/repos.md) — run the setup-vault skill"
 }
 
 cmd_vault() {

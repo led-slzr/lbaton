@@ -24,7 +24,8 @@ code 3 "workers without vault" "$B" workers
 mkdir -p "$LBVAULT"
 has "vault not set up" "$("$B" vault)" "state: not-set-up"
 "$B" init >/dev/null
-code 3 "init alone is not ready (no repo yet)" "$B" vault
+has "init makes the vault ready (repos are registered as they come up)" "$("$B" vault)" "state: ready"
+is "no repos yet" "$("$B" repos)" ""
 is "init creates an empty register" "$(cat "$L/repos.md")" "---
 ---"
 mkdir -p "$T/ws/api" "$T/ws/web" "$T/ws/my_repo"
