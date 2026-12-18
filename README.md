@@ -55,6 +55,7 @@ Then, in a new session:
 | `/lbaton:head` | Triage each request, then reuse a worker or create one (LTS worktree + brief) and hand over. Also cleans up merged worktrees and their notes. |
 | `/lbaton:worker` | Runs in the worktree. Reads the brief, verifies it, then works with you. Starts on its own when the task is clear; plans with you first when it is not. |
 | `/lbaton:setup-vault` | Creates or adapts the vault: the `lbaton/` folder and a register of where each repo is on disk. |
+| `/lbaton:listen` | Away mode, a head tool. While you sleep or are out, head checks your sources on a timer, starts workers for clear work by itself within limits, and has a report ready when you are back. |
 | `/lbaton:status` | Read-only overview from any session: the head, every worker with its scope and worktree state, your own worktrees, and what looks finished. |
 | `/lbaton:critique-vault` | Read-only review of your notes: duplicates, contradictions, gaps, stale notes. Writes only when you ask. |
 | `/lbaton:sync-skills` | Links your own skills from `<vault>/lbaton/skills/` into the agent, so you edit them where your notes are. |
@@ -72,6 +73,9 @@ folder and writes only there.
 └── lbaton/
     ├── repos.md               where each repo is on disk: repo_<field>_<repo>: <path>
     ├── config.md              settings
+    ├── sources.md             outside sources head reads (Slack to-dos) and what it may do there
+    ├── intake/<source>.md     every item head has dealt with, so each is offered once
+    ├── away.md                report of the last away period
     ├── workers/<repo>--<branch>.md    one per worker: brief, findings, inbox, log
     ├── workers/archive/       finished workers, kept as context for future ones
     ├── skills/<name>/SKILL.md your own skills
@@ -80,6 +84,25 @@ folder and writes only there.
 
 The notes are a head start, not the truth: workers are told to check every claim against the code
 and the running system, and to write down what they verified. See [docs/vault.md](docs/vault.md).
+
+## Slack and away mode
+
+Switch Slack on (ask head, or `lbaton sources set slack=on`) and head reads your Slack **to-dos**,
+the messages you save for later. Each time head starts, it lists the to-dos it has not seen yet
+with a proposal for each, and starts nothing until you pick. Only to-dos saved after you switched
+Slack on count, unless you ask head to go through the older ones. Head never posts in Slack.
+
+When you leave, run `/lbaton:listen` (or `/lbaton:listen until 07:30`) in the head session. Until
+then head checks every 15 minutes and acts on its own:
+
+- your own to-dos with a clear code task get a worker that works and opens a **draft** pull request;
+- vague tasks, and anything touching production data, money or deploys, get a worker that only
+  investigates and writes a plan;
+- messages from other people that mention you can start an investigation, never code changes;
+- at most three new workers per away period, and nothing is merged, deployed, posted or approved.
+
+When you are back, `/lbaton:listen stop` gives the report: what was started, what each worker is
+waiting on, and what was skipped. The Mac has to stay awake (lid open) for the timer to run.
 
 ## Staying in control
 

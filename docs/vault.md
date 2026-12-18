@@ -32,7 +32,7 @@ remove a repo.
 
 | Part | Written by | Holds |
 |---|---|---|
-| Frontmatter | helper | `status`, `field`, `repos`, `branch`, `lts_id`, `path`, `session_id`, `autonomy`, `scope`, `areas`, `parent`, dates |
+| Frontmatter | helper | `status`, `field`, `repos`, `branch`, `lts_id`, `path`, `session_id`, `autonomy`, `scope`, `areas`, `parent`, `source`, `opened_while_away`, dates |
 | **Brief** | head | The task, context, leads (each unverified claim is marked) and boundaries |
 | **Findings** | worker | What it verified, corrections to the brief, decisions |
 | **Inbox** | head | Later requests for the same worker, as a checklist |
@@ -63,6 +63,27 @@ and a new worker for similar work names it as `parent`.
 | `ai_first_args` | `--session-id {session} -n {name} --permission-mode {mode} /lbaton:worker` | Arguments for a worker's first open |
 | `ai_resume_args` | `--resume {session} --permission-mode {mode}` | Arguments for later opens, saved on the worktree |
 | `ai_nudge_prompt` | "Head added a request to your Inbox. …" | First message when head reopens a closed worker |
+
+## Sources and away mode
+
+`lbaton/sources.md` (created by `lbaton init`, changed by head or with `lbaton sources set`):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `slack` | `off` | `on`: head reads your Slack to-dos |
+| `slack_since` | set when switched on | To-dos created before this are left alone |
+| `slack_me` | filled by head | Your Slack user id, to find messages that mention you |
+| `slack_access` | `read` | `todo` also lets head mark a to-do done once its work is merged. Head never posts |
+| `away_mentions` | `investigate` | While away, mentions and DMs may start an investigate-only worker; `off` ignores them |
+| `away_max_workers` | `3` | Most new workers one away period may start |
+| `away_tick_minutes` | `15` | How often `/lbaton:listen` checks |
+| `pm`, `github` | `off` | Later sources |
+
+`lbaton/intake/slack.md` lists every to-do head has dealt with: the decision, the worker it went
+to, and a link. Delete a line to have that item offered again. `lbaton/away.md` is the report of
+the last away period. A worker started from an item has `source` (the link) in its frontmatter,
+and `opened_while_away: yes` when away mode started it: such a worker opens draft pull requests,
+writes questions into Findings instead of waiting, and never merges.
 
 ## The gate
 

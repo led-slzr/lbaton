@@ -6,12 +6,13 @@
 # notes, the head lock and skill links always have the same shape.
 
 set -u
-LBATON_VERSION="0.4.0"
+LBATON_VERSION="0.5.0"
 
 VAULT="${LBVAULT:-$HOME/lbvault}"
 L="$VAULT/lbaton"
 LOCK="$L/.head.lock"
 REPOS="$L/repos.md"
+SOURCES="$L/sources.md"
 
 die()  { printf 'lbaton: %s\n' "$*" >&2; exit "${EXIT_CODE:-1}"; }
 note() { printf '%s\n' "$*" >&2; }
@@ -132,6 +133,7 @@ EOF
   if [ ! -f "$REPOS" ]; then
     printf -- '---\n---\n' > "$REPOS"
   fi
+  sources_init
   printf '%s\n' "$L"
 }
 
@@ -273,7 +275,7 @@ cmd_worker() {
   case "$sub" in
     new)
       need_vault
-      local field="" repos="" branch="" lts_id="" path="" autonomy="" scope="" parent="" areas="" session="" a
+      local field="" repos="" branch="" lts_id="" path="" autonomy="" scope="" parent="" areas="" session="" source="" a
       while [ $# -gt 0 ]; do
         a="$1"; shift
         case "$a" in
@@ -282,6 +284,7 @@ cmd_worker() {
           --path) path="${1:-}"; shift ;;     --autonomy) autonomy="${1:-}"; shift ;;
           --scope) scope="${1:-}"; shift ;;   --parent) parent="${1:-}"; shift ;;
           --areas) areas="${1:-}"; shift ;;   --session) session="${1:-}"; shift ;;
+          --source) source="${1:-}"; shift ;;
           *) EXIT_CODE=2 die "unknown option for worker new: $a" ;;
         esac
       done
@@ -306,11 +309,12 @@ cmd_worker() {
         printf -- '---\n'
         printf 'status: new\nfield: %s\nrepos: %s\nbranch: %s\nlts_id: %s\npath: %s\nsession_id: %s\n' \
           "$field" "$repos" "$branch" "$lts_id" "$path" "$session"
-        printf 'autonomy: %s\nscope: %s\nareas: %s\nparent: %s\ncreated: %s\nupdated: %s\n' \
-          "$autonomy" "$scope" "$areas" "$parent" "$(now)" "$(now)"
+        printf 'autonomy: %s\nscope: %s\nareas: %s\nparent: %s\nsource: %s\nopened_while_away: %s\ncreated: %s\nupdated: %s\n' \
+          "$autonomy" "$scope" "$areas" "$parent" "$source" "$(away_active && echo yes || echo no)" "$(now)" "$(now)"
         printf -- '---\n\n'
         printf '## Brief\n\n## Findings\n\n## Inbox\n\n## Log\n'
       } > "$file"
+      if away_active; then local aw; aw=$(lock_get away_workers); lock_set away_workers "$(( ${aw:-0} + 1 ))"; fi
       printf 'name=%s\nfile=%s\nsession_id=%s\nautonomy=%s\n' "$name" "$file" "$session" "$autonomy"
       ;;
     path)
@@ -415,6 +419,7 @@ cmd_status() {
     else printf 'outside LTS'; fi
   }
   echo "Head: $(if [ -f "$LOCK" ]; then printf 'session %s in %s, since %s%s' "$(lock_get session)" "$(lock_get cwd)" "$(lock_get started)" "$(lock_is_stale && echo ' (stale)')"; else echo none; fi)"
+  if away_active; then echo "Away mode: listening until $(lock_get away_until), $(lock_get away_workers) worker(s) started so far (report: $AWAY_REPORT)"; fi
   echo
   echo "Workers:"
   local n=0
@@ -544,10 +549,18 @@ worker_launch() {
 lock_get() { [ -f "$LOCK" ] && sed -n "s/^$1=//p" "$LOCK" | head -1; }
 
 lock_is_stale() {
+  away_active && return 1
   local hours; hours=$(config_get head_stale_hours 8)
   case "$hours" in ''|*[!0-9]*) hours=8 ;; esac
   [ -n "$(find "$LOCK" -mmin "+$((hours * 60))" 2>/dev/null)" ]
 }
+
+lock_set() { # key value  (replaces or adds one key in the lock)
+  [ -f "$LOCK" ] || return 1
+  local tmp="$LOCK.tmp.$$"
+  { grep -v "^$1=" "$LOCK"; printf '%s=%s\n' "$1" "$2"; } > "$tmp" && mv "$tmp" "$LOCK"
+}
+lock_del() { [ -f "$LOCK" ] || return 0; local tmp="$LOCK.tmp.$$"; grep -v "^$1=" "$LOCK" > "$tmp"; mv "$tmp" "$LOCK"; }
 
 lock_write() { # session cwd
   mkdir -p "$L"
@@ -585,6 +598,7 @@ cmd_head() {
     unlock)
       [ -f "$LOCK" ] || return 0
       if [ -z "$session" ] || [ "$(lock_get session)" = "$session" ] || [ "$force" = 1 ]; then
+        cmd_away stop >/dev/null 2>&1 || true
         rm -f "$LOCK"; vault_ready && cmd_registry >/dev/null; echo unlocked
       else EXIT_CODE=4 die "lock belongs to another session ($(lock_get session))"; fi ;;
     status)
@@ -877,7 +891,7 @@ cmd_hook() {
       local sid reason; sid=$(hook_str session_id); reason=$(hook_str reason)
       if [ -f "$LOCK" ] && [ -n "$sid" ] && [ "$(lock_get session)" = "$sid" ]; then
         if [ "$reason" = clear ]; then printf 'handoff=1\n' >> "$LOCK"
-        else rm -f "$LOCK"; cmd_registry >/dev/null 2>&1; fi
+        else cmd_away stop >/dev/null 2>&1 || true; rm -f "$LOCK"; cmd_registry >/dev/null 2>&1; fi
       fi ;;
     gate)
       hook_role; [ "$ROLE" = none ] && return 0
@@ -915,6 +929,170 @@ cmd_hook() {
   return 0
 }
 
+# ---------- sources (intake) ----------
+# lbaton/sources.md says which outside sources head reads and what it may do
+# there. lbaton/intake/<source>.md records every item head has dealt with, so
+# each item is offered once.
+
+sources_init() {
+  [ -f "$SOURCES" ] && return 0
+  cat > "$SOURCES" <<'EOF'
+---
+slack: off
+slack_since:
+slack_me:
+slack_access: read
+away_mentions: investigate
+away_max_workers: 3
+away_tick_minutes: 15
+pm: off
+github: off
+---
+Where head looks for work besides what you type, and what it may do there.
+
+- `slack`: `on` makes head read your Slack to-dos (messages you saved for later). Only to-dos
+  created after `slack_since` count; head sets it the first time you switch Slack on.
+- `slack_me`: your Slack user id, filled in by head. Used to find messages that mention you.
+- `slack_access`: `read` (head only reads) or `todo` (head may also mark a to-do done once its
+  worker's work is merged). Head never posts messages.
+- `away_mentions` (while `/lbaton:listen` runs): `investigate` lets messages that mention you or
+  DM you start a worker that investigates and plans but does not change code; `off` ignores them.
+  Your own to-dos are the only items a worker may act on by itself.
+- `away_max_workers`: the most new workers one away period may start.
+- `away_tick_minutes`: how often `/lbaton:listen` checks.
+- `pm`, `github`: later sources; `off` for now.
+EOF
+}
+
+source_get() { [ -f "$SOURCES" ] && fm_get "$SOURCES" "$1"; }
+
+cmd_sources() {
+  need_vault; sources_init
+  local sub="${1:-show}"; shift || true
+  case "$sub" in
+    show) fm_keys "$SOURCES" | awk -F'\t' '{ printf "%s: %s\n", $1, $2 }' ;;
+    get)  [ -n "${1:-}" ] || EXIT_CODE=2 die "usage: lbaton sources get <key>"; source_get "$1"; echo ;;
+    set)
+      [ $# -gt 0 ] || EXIT_CODE=2 die "usage: lbaton sources set key=value ..."
+      local kv
+      for kv in "$@"; do
+        case "$kv" in *=*) ;; *) EXIT_CODE=2 die "expected key=value, got: $kv" ;; esac
+        case "${kv%%=*}" in
+          slack|pm|github) case "${kv#*=}" in on|off) ;; *) EXIT_CODE=2 die "${kv%%=*} must be on or off" ;; esac ;;
+          slack_access) case "${kv#*=}" in read|todo) ;; *) EXIT_CODE=2 die "slack_access must be read or todo" ;; esac ;;
+          away_mentions) case "${kv#*=}" in investigate|off) ;; *) EXIT_CODE=2 die "away_mentions must be investigate or off" ;; esac ;;
+          away_max_workers|away_tick_minutes) case "${kv#*=}" in ''|*[!0-9]*) EXIT_CODE=2 die "${kv%%=*} must be a number" ;; esac ;;
+        esac
+        fm_set "$SOURCES" "${kv%%=*}" "${kv#*=}"
+      done
+      # switching Slack on for the first time starts the clock now
+      if [ "$(source_get slack)" = on ] && [ -z "$(source_get slack_since)" ]; then fm_set "$SOURCES" slack_since "$(now)"; fi
+      cmd_sources show ;;
+    *) EXIT_CODE=2 die "usage: lbaton sources [show | get KEY | set KEY=VALUE ...]" ;;
+  esac
+}
+
+intake_file() { printf '%s/intake/%s.md' "$L" "$1"; }
+
+cmd_intake() {
+  need_vault
+  local sub="${1:-}"; shift || true
+  case "$sub" in
+    unseen) # source [--all]; stdin: "id<TAB>created<TAB>rest" → lines not recorded yet and not older than <source>_since
+      local src="${1:-}" all="${2:-}"; [ -n "$src" ] || EXIT_CODE=2 die "usage: lbaton intake unseen <source> [--all] < lines"
+      local f since; f=$(intake_file "$src"); since=$(source_get "${src}_since")
+      [ "$all" = --all ] && since=""
+      LB_SINCE="$since" awk -F'\t' -v f="$f" 'BEGIN {
+          while ((getline line < f) > 0) if (match(line, /`id:[^`]*`/)) seen[substr(line, RSTART + 4, RLENGTH - 5)] = 1
+          since = ENVIRON["LB_SINCE"] }
+        NF == 0 || $1 == "" { next }
+        ($1 in seen) { next }
+        since != "" && $2 != "" && substr($2, 1, 16) < substr(since, 1, 16) { next }
+        { print }' ;;
+    record) # source id decision "title" [link] [worker]
+      local src="${1:-}" id="${2:-}" dec="${3:-}" title="${4:-}" link="${5:-}" w="${6:-}"
+      [ -n "$src" ] && [ -n "$id" ] && [ -n "$dec" ] || EXIT_CODE=2 die "usage: lbaton intake record <source> <id> <worker|reuse|skip|done> \"title\" [link] [worker-name]"
+      case "$dec" in worker|reuse|skip|done) ;; *) EXIT_CODE=2 die "decision must be worker, reuse, skip or done" ;; esac
+      local f; f=$(intake_file "$src"); mkdir -p "$L/intake"
+      [ -f "$f" ] || printf '# %s intake\n\nEvery item head has dealt with, newest last. Delete a line to have it offered again.\n\n' "$src" > "$f"
+      title=$(printf '%s' "$title" | tr '\n\t' '  ' | cut -c1-120)
+      local line="- $(now) · $dec"
+      [ -n "$w" ] && line="$line [[${w}]]"
+      if [ -n "$link" ]; then line="$line · [$title]($link)"; else line="$line · $title"; fi
+      printf '%s · `id:%s`\n' "$line" "$id" >> "$f"
+      away_active && away_log "$src: $dec${w:+ → $w} · $title"
+      echo recorded ;;
+    list) local f; f=$(intake_file "${1:-slack}"); [ -f "$f" ] && grep '^- ' "$f" || true ;;
+    *) EXIT_CODE=2 die "usage: lbaton intake unseen|record|list <source> ..." ;;
+  esac
+}
+
+# ---------- away (/lbaton:listen) ----------
+# While the user is away the head session checks the sources on a timer and
+# may start workers by itself, within limits. The state lives on the head lock.
+
+now_epoch() { date +%s; }
+away_active() {
+  local u; u=$(lock_get away_until_epoch 2>/dev/null) || return 1
+  [ -n "$u" ] && [ "$u" -gt "$(now_epoch)" ]
+}
+AWAY_REPORT="$L/away.md"
+away_log() { [ -f "$AWAY_REPORT" ] && printf -- '- %s %s\n' "$(date '+%H:%M')" "$*" >> "$AWAY_REPORT"; }
+
+cmd_away() {
+  need_vault
+  local sub="${1:-status}"; shift || true
+  local session="" hours="" until="" a
+  while [ $# -gt 0 ]; do
+    a="$1"; shift
+    case "$a" in --session) session="${1:-}"; shift ;; --hours) hours="${1:-}"; shift ;; --until) until="${1:-}"; shift ;;
+      *) if [ "$sub" = log ]; then set -- "$a" "$@"; break; fi; EXIT_CODE=2 die "unknown option for away $sub: $a" ;; esac
+  done
+  case "$sub" in
+    start)
+      [ -f "$LOCK" ] || EXIT_CODE=3 die "no head session holds the lock — /lbaton:listen runs only inside the head session"
+      [ -n "$session" ] && [ "$(lock_get session)" != "$session" ] && EXIT_CODE=4 die "the head lock belongs to another session ($(lock_get session)); listen runs only in the head session"
+      local end
+      if [ -n "$until" ]; then
+        end=$(date -j -f '%Y-%m-%d %H:%M' "$until" +%s 2>/dev/null || date -d "$until" +%s 2>/dev/null) || EXIT_CODE=2 die "--until must look like 'YYYY-MM-DD HH:MM'"
+      else
+        case "${hours:-8}" in *[!0-9]*) EXIT_CODE=2 die "--hours must be a whole number" ;; esac
+        end=$(( $(now_epoch) + ${hours:-8} * 3600 ))
+      fi
+      [ "$end" -gt "$(now_epoch)" ] || EXIT_CODE=2 die "the end time is in the past"
+      [ $(( end - $(now_epoch) )) -le 86400 ] || EXIT_CODE=2 die "away mode is limited to 24 hours"
+      local endh; endh=$(date -r "$end" '+%Y-%m-%d %H:%M' 2>/dev/null || date -d "@$end" '+%Y-%m-%d %H:%M')
+      lock_set away_until_epoch "$end"; lock_set away_until "$endh"; lock_set away_started "$(now)"
+      lock_set away_workers 0; lock_set away_last_check "$(now)"
+      # keep the Mac awake (not with the lid closed) while listening
+      if command -v caffeinate >/dev/null 2>&1; then
+        caffeinate -i -t $(( end - $(now_epoch) )) >/dev/null 2>&1 &
+        lock_set away_caffeinate_pid "$!"
+      fi
+      printf '# Away report\n\nStarted %s, until %s. Newest last.\n\n' "$(now)" "$endh" > "$AWAY_REPORT"
+      printf 'away\nuntil=%s\nmax_workers=%s\ntick_minutes=%s\nreport=%s\n' "$endh" "$(source_get away_max_workers || true)" "$(source_get away_tick_minutes || true)" "$AWAY_REPORT" ;;
+    status)
+      if away_active; then
+        local max; max=$(source_get away_max_workers); max=${max:-3}
+        printf 'away\nuntil=%s\nstarted=%s\nlast_check=%s\nworkers_started=%s\nmax_workers=%s\nreport=%s\n' \
+          "$(lock_get away_until)" "$(lock_get away_started)" "$(lock_get away_last_check)" "$(lock_get away_workers)" "$max" "$AWAY_REPORT"
+        [ "$(lock_get away_workers)" -lt "$max" ] && echo "can_start=yes" || echo "can_start=no"
+      elif [ -n "$(lock_get away_until_epoch 2>/dev/null)" ]; then
+        printf 'ended\nuntil=%s\nreport=%s\n' "$(lock_get away_until)" "$AWAY_REPORT"; return 3
+      else echo "here"; return 3; fi ;;
+    checked) away_active || EXIT_CODE=3 die "not away"; local prev; prev=$(lock_get away_last_check); lock_set away_last_check "$(now)"; printf 'previous=%s\n' "$prev" ;;
+    log) away_active || EXIT_CODE=3 die "not away"; [ $# -gt 0 ] || EXIT_CODE=2 die "usage: lbaton away log \"text\""; away_log "$*"; echo logged ;;
+    stop)
+      local pid; pid=$(lock_get away_caffeinate_pid 2>/dev/null || true)
+      if [ -n "$pid" ] && ps -p "$pid" -o comm= 2>/dev/null | grep -q caffeinate; then kill "$pid" 2>/dev/null || true; fi
+      [ -f "$AWAY_REPORT" ] && [ -n "$(lock_get away_until_epoch 2>/dev/null)" ] && printf -- '\nStopped %s.\n' "$(now)" >> "$AWAY_REPORT"
+      local k; for k in away_until_epoch away_until away_started away_workers away_last_check away_caffeinate_pid; do lock_del "$k"; done
+      echo here
+      [ -f "$AWAY_REPORT" ] && printf 'report=%s\n' "$AWAY_REPORT"; return 0 ;;
+    *) EXIT_CODE=2 die "usage: lbaton away start [--hours N | --until 'YYYY-MM-DD HH:MM'] --session ID | status | checked | log \"text\" | stop" ;;
+  esac
+}
+
 usage() {
   cat <<'EOF'
 lbaton — internal helper called by the lbaton skills and hooks
@@ -940,6 +1118,11 @@ lbaton — internal helper called by the lbaton skills and hooks
   lbaton head lock|unlock|status [--session ID] [--cwd DIR] [--force]
   lbaton registry                      regenerate lbaton/head.md
   lbaton sync-skills [--dry-run] [--adopt NAME] [--target DIR]
+  lbaton sources [show | get KEY | set KEY=VALUE ...]   outside sources (lbaton/sources.md)
+  lbaton intake unseen <source> [--all] < "id<TAB>created<TAB>…" lines   items not dealt with yet
+  lbaton intake record <source> <id> <worker|reuse|skip|done> "title" [link] [worker]
+  lbaton intake list <source>
+  lbaton away start [--hours N | --until 'YYYY-MM-DD HH:MM'] --session ID | status | checked | log "…" | stop
   lbaton gate-check "<command>"
   lbaton hook <event>                  Claude Code hook handlers
   lbaton version
@@ -962,6 +1145,9 @@ main() {
     registry)    cmd_registry "$@" ;;
     unmanaged)   cmd_unmanaged "$@" ;;
     status)      cmd_status "$@" ;;
+    sources)     cmd_sources "$@" ;;
+    intake)      cmd_intake "$@" ;;
+    away)        cmd_away "$@" ;;
     sync-skills) cmd_sync_skills "$@" ;;
     gate-check)  cmd_gate_check "$@" ;;
     hook)        cmd_hook "$@" ;;

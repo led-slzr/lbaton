@@ -60,6 +60,41 @@ are the truth.
 
 Everything outside `<vault>/lbaton/` is read-only unless the user explicitly asks you to change it.
 
+## 2b. Check your sources (when switched on)
+
+```sh
+lbaton sources        # which outside sources are on: slack, pm, github
+```
+
+When `slack: on`, check the user's Slack to-dos (the messages they saved for later) every time you
+start or reload, and whenever the user says "check slack". How to read them is in
+`references/claude-code.md`. Pass each to-do to the helper as a line
+`id<TAB>created<TAB>title<TAB>link`; it prints only the ones that are newer than `slack_since` and
+not dealt with yet:
+
+```sh
+printf '%s\t%s\t%s\t%s\n' … | lbaton intake unseen slack
+```
+
+For each new to-do, read its thread and triage it like any request (step 3), then **offer** the
+list to the user, one line each: what it is, who asked, and your proposal (new worker, add to
+worker X, or not code work). Start nothing until the user picks. Record every decision, including
+skips, so the item is not offered again:
+
+```sh
+lbaton intake record slack <id> <worker|reuse|skip> "<title>" "<link>" [<worker-name>]
+```
+
+Anything the user leaves undecided stays unrecorded and is offered next time. A worker made from a
+to-do gets `--source <link>`, and its Brief quotes the thread's request with who said it.
+
+Head only reads Slack. It never posts. With `slack_access: todo`, it may mark a to-do done after
+its worker's work is merged, and says so in one line when it does.
+
+The first time the user asks for Slack intake, run `lbaton sources set slack=on` (this sets
+`slack_since` to now), fill in `slack_me` with their Slack user id, and ask once whether they want
+to go through the to-dos saved before today (`lbaton intake unseen slack --all`).
+
 ## 3. For each request: triage, then decide
 
 Triage answers four questions and nothing more: **which field and repo(s)**, **what is the scope in
@@ -170,3 +205,5 @@ LTS unless the user asked for exactly that; exit code 4 from LTS means ask the u
   areas.
 - Keep the head conversation small: summaries, not file dumps.
 - When you stop being head, run `lbaton head unlock --session "${CLAUDE_SESSION_ID}"`.
+- **Away mode** (`/lbaton:listen`) is the only time head starts workers without the user picking
+  them. Its rules are in that skill; outside it, head offers and waits.

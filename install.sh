@@ -16,7 +16,7 @@ set -euo pipefail
 REPO="led-slzr/lbaton"
 BRANCH="${LBATON_REF:-main}"
 BIN_DIR="${LBATON_BIN_DIR:-$HOME/.local/bin}"
-SKILLS="head worker status setup-vault critique-vault sync-skills"
+SKILLS="head worker listen status setup-vault critique-vault sync-skills"
 target=""; copy=0; uninstall=0
 
 while [ $# -gt 0 ]; do
@@ -79,7 +79,7 @@ for s in $SKILLS; do
 done
 install -m 0755 "$src/plugin/bin/lbaton" "$BIN_DIR/lbaton"
 
-say "Copied 6 skills to $target (lbaton-head, lbaton-worker, …) and the helper to $BIN_DIR/lbaton."
+say "Copied 7 skills to $target (lbaton-head, lbaton-worker, …) and the helper to $BIN_DIR/lbaton."
 case ":$PATH:" in *":$BIN_DIR:"*) ;; *) say "Add $BIN_DIR to your PATH so the skills can run 'lbaton'." ;; esac
 say "Without the plugin there are no hooks: sessions are not re-identified after a compaction and"
 say "deploys are not gated automatically. The handoff through worker notes works the same."

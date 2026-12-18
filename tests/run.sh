@@ -197,6 +197,38 @@ sed -i.bak -e 's|^gate:.*|gate:|' -e 's|^gate_allow:.*|gate_allow:|' "$L/config.
 out=$(printf '{"session_id":"zzz","cwd":"%s","tool_name":"Bash","tool_input":{"command":"S=%s; $S/run-chunked.sh"}}' "$T/ws/api-lts/fix-login" "$T/scr" | "$B" hook gate)
 has "hook gates a wrapper script" "$out" "inside run-chunked.sh"
 
+# ---- sources, intake, away ----
+has "init writes sources.md" "$("$B" sources)" "slack: off"
+"$B" sources set slack=maybe >/dev/null 2>&1; is "sources validates values" "$?" "2"
+has "switching slack on sets since" "$("$B" sources set slack=on)" "slack_since: 20"
+printf 'OLD\t2000-01-01 00:00\told\nN1\t2099-01-01 00:00\tone\nN2\t2099-01-01 00:01\ttwo\n' > "$T/todos"
+is "unseen skips items before since" "$("$B" intake unseen slack < "$T/todos" | cut -f1 | tr '\n' ' ')" "N1 N2 "
+"$B" intake record slack N1 skip "one" "https://example.com/1" >/dev/null
+is "recorded items are not offered again" "$("$B" intake unseen slack < "$T/todos" | cut -f1 | tr '\n' ' ')" "N2 "
+is "--all ignores since" "$("$B" intake unseen slack --all < "$T/todos" | cut -f1 | tr '\n' ' ')" "OLD N2 "
+"$B" intake record slack N2 maybe "two" >/dev/null 2>&1; is "intake validates decisions" "$?" "2"
+"$B" away status >/dev/null 2>&1; is "not away at first" "$?" "3"
+"$B" head unlock --force >/dev/null 2>&1
+"$B" away start --session aw1 --hours 1 >/dev/null 2>&1; is "away needs the head lock" "$?" "3"
+"$B" head lock --session aw1 >/dev/null
+"$B" away start --session other --hours 1 >/dev/null 2>&1; is "away only in the head session" "$?" "4"
+"$B" away start --session aw1 --hours 30 >/dev/null 2>&1; is "away is capped at 24h" "$?" "2"
+has "away starts" "$("$B" away start --session aw1 --hours 1)" "until="
+touch -t 202001010000 "$L/.head.lock"; "$B" head lock --session intruder >/dev/null 2>&1; is "an away head lock is never stale" "$?" "4"
+out=$("$B" worker new --field work --repos api --branch feat/from-slack --path "$T/ws/api-lts/feat-from-slack" --scope "from slack" --source "https://example.com/2")
+has "away worker records its source" "$(cat "$L/workers/api--feat-from-slack.md")" "source: https://example.com/2"
+has "away worker is marked" "$(cat "$L/workers/api--feat-from-slack.md")" "opened_while_away: yes"
+has "away counts started workers" "$("$B" away status)" "workers_started=1"
+"$B" intake record slack N2 worker "two" "https://example.com/2" api--feat-from-slack >/dev/null
+has "intake decisions land in the away report" "$(cat "$L/away.md")" "slack: worker → api--feat-from-slack · two"
+has "status shows away mode" "$("$B" status)" "Away mode: listening until"
+"$B" head unlock --session aw1 >/dev/null
+"$B" away status >/dev/null 2>&1; is "unlock ends away mode" "$?" "3"
+has "normal worker is not marked away" "$("$B" worker new --field work --repos api --branch feat/normal --path "$T/ws/api-lts/feat-normal" --scope n >/dev/null; cat "$L/workers/api--feat-normal.md")" "opened_while_away: no"
+"$B" worker archive api--feat-normal >/dev/null 2>&1; "$B" worker archive api--feat-from-slack >/dev/null 2>&1
+sed -i.bak -e 's/^slack: on/slack: off/' "$L/sources.md"; rm -f "$L/sources.md.bak"
+"$B" head lock --session A --cwd "$T/ws" >/dev/null   # the hook tests below expect head A
+
 # ---- hooks ----
 hook() { printf '%s' "$2" | "$B" hook "$1"; }
 WT="$T/ws/api-lts/fix-login"
