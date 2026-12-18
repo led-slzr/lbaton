@@ -26,10 +26,10 @@ conclusion. Ask it for the four triage answers, not for file contents.
 **Background create.** `lts create` can take a while when it installs dependencies. Run it as a
 background Bash command and write the brief while it runs.
 
-**Staying fresh.** Head compacts early on purpose: start it with `claude --autocompact 150k
-/lbaton:head` (or an alias for that). At that size Claude Code compacts the conversation, a
-PreCompact hook asks for a minimal summary because the state is in the vault, and the SessionStart
-hook below reloads head. The `/lbaton:listen` timer survives a compaction; it would not survive a
+**Staying fresh.** When Claude Code compacts the head conversation (at its normal limit, or earlier
+if the user started head with `claude --autocompact <tokens> /lbaton:head`), a PreCompact hook asks
+for a minimal summary because the state is in the vault, and the SessionStart hook below reloads
+head. The `/lbaton:listen` timer survives a compaction; it would not survive a
 `/clear`. Nothing can run `/clear` automatically.
 
 **After a compaction or /clear.** A SessionStart hook re-identifies this session as head and tells
