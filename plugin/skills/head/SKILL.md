@@ -85,7 +85,8 @@ skips, so the item is not offered again:
 lbaton intake record slack <id> <worker|reuse|skip> "<title>" "<link>" [<worker-name>]
 ```
 
-Anything the user leaves undecided stays unrecorded and is offered next time. A worker made from a
+Anything the user leaves undecided stays unrecorded and is offered next time (in watch mode,
+`/lbaton:listen` records offers as `offered` instead, so the timer does not repeat them). A worker made from a
 to-do gets `--source <link>`, and its Brief quotes the thread's request with who said it.
 
 Head only reads Slack. It never posts. With `slack_access: todo`, it may mark a to-do done after

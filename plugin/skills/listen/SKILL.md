@@ -1,14 +1,19 @@
 ---
 name: listen
-description: Away mode for the lbaton head - while the user is away or asleep, check their sources (Slack to-dos, mentions) on a timer and start workers on its own within strict limits, then report when they are back. A tool of the head session only. Use only when the user invokes /lbaton:listen inside the head session, or when a /loop tick runs /lbaton:listen tick.
+description: Make the lbaton head check the user's sources (Slack to-dos, mentions) on a timer. Watch mode (/lbaton:listen) runs while the user works and only offers new items; away mode (/lbaton:listen away) runs while they sleep or are out and starts workers on its own within strict limits, then reports. A tool of the head session only. Use only when the user invokes /lbaton:listen inside the head session, or when a timer runs /lbaton:listen tick.
 ---
 
-# lbaton listen (away mode)
+# lbaton listen
 
-Normally head **offers** and waits for the user to pick. While the user is away, `/lbaton:listen`
-lets head act as captain: it checks the sources every few minutes, starts workers for clear work by
-itself, and has a report ready when the user returns. Workers it starts prepare work for review;
-nothing is merged, deployed, posted or sent while the user is away.
+Head checks the sources on a timer, in one of two modes:
+
+- **Watch** (the user is here and working): new items are offered in this conversation, one line
+  each with a proposal, and nothing starts until the user picks. Checks slot in between the user's
+  messages, so they keep talking to head as usual.
+- **Away** (the user is asleep or out): head acts as captain. It starts workers for clear work by
+  itself, within the limits below, and has a report ready when the user returns. Workers it starts
+  prepare work for review; nothing is merged, deployed, posted or sent. When the away time ends,
+  head drops back to watch.
 
 This skill runs **only in the head session**. If this session is not head (`lbaton head status`
 does not name this session), say that `/lbaton:listen` is a head tool, and that they can start
@@ -18,28 +23,57 @@ In Claude Code, read `references/claude-code.md` (next to this file) for the tim
 
 ## Arguments
 
-- `/lbaton:listen` → away for 8 hours. `/lbaton:listen 3h`, `/lbaton:listen until 07:30` set the end.
-- `/lbaton:listen stop` → the user is back (step 4). Any normal message from the user while away
-  also means they may be back: ask in one line whether to stop listening.
+- `/lbaton:listen` → watch mode.
+- `/lbaton:listen away` → away for 8 hours. `away 3h` or `away until 07:30` set the end.
+- `/lbaton:listen back` → end away mode, report, and keep watching (step 4).
+- `/lbaton:listen stop` → stop listening altogether (report first if away was on).
 - `/lbaton:listen tick` → one check; the timer sends this, the user does not.
+
+A normal message from the user while away mode is on means they may be back: answer it, then ask in
+one line whether to switch back to watch.
 
 ## 1. Start
 
 ```sh
 lbaton sources                     # needs at least one source on (slack: on)
-lbaton away start --session "${CLAUDE_SESSION_ID}" --hours <N>      # or --until "YYYY-MM-DD HH:MM"
+lbaton watch start --session "${CLAUDE_SESSION_ID}"                                 # watch
+lbaton away start --session "${CLAUDE_SESSION_ID}" --hours <N>                      # away
+lbaton away start --session "${CLAUDE_SESSION_ID}" --until "YYYY-MM-DD HH:MM"       # away
 ```
 
 Exit 3 or 4 means this is not the head session: stop as above. If no source is on, say so and ask
-whether to switch Slack on (`lbaton sources set slack=on`). Then start the timer
-(`away_tick_minutes`, default 15) and run the first tick right away. Tell the user in three lines:
-until when, what you will do on your own, and where the report is (`<vault>/lbaton/away.md`). Do
-not ask for a confirmation round: they are leaving.
+whether to switch Slack on (`lbaton sources set slack=on`). Start the timer (`tick_minutes`, default
+15) unless one is already running for `/lbaton:listen tick`, and run the first tick right away.
 
-## 2. Each tick
+- Watch: tell the user in one line that you are watching and how often.
+- Away: tell them in three lines until when, what you will do on your own, and where the report is
+  (`<vault>/lbaton/away.md`). Do not ask for a confirmation round: they are leaving.
+
+## 2. Each tick in watch mode
 
 ```sh
-lbaton away status       # exit 3: away mode has ended → step 4
+lbaton watch status      # "away" → follow step 3 instead; exit 3 → listening was stopped: stop the timer
+lbaton watch checked     # prints the previous check time; use it for "since"
+```
+
+Collect the user's new Slack to-dos as in the head skill's step 2b (and, when `away_mentions:
+investigate`, nothing else: mentions are only read in away mode). Triage each one briefly, then:
+
+- **Nothing new:** say nothing at all. A silent tick is the normal case.
+- **New items:** one short message, one line per item: what it is, who asked, link, and your
+  proposal (new worker in which repo, add to worker X, or not code work). Then record each as
+  offered so it is not offered again: `lbaton intake record slack <id> offered "<title>" "<link>"`.
+  If the user may not be looking at this tab, also send a short notification (see
+  `references/claude-code.md`).
+
+When the user answers (now or later), act like head normally does and record the final decision
+for each item (`worker`, `reuse` or `skip`). `lbaton intake pending slack` lists items offered and
+not decided yet; mention them again only when the user asks what is open.
+
+## 3. Each tick in away mode
+
+```sh
+lbaton away status       # "ended" (exit 3): away time is over → step 4, then keep watching
 lbaton away checked      # prints the previous check time; use it for "since"
 lbaton workers
 ```
@@ -74,21 +108,23 @@ lbaton workers
 Never during away mode: post or react in Slack, mark to-dos done, merge, deploy, approve anything
 for a worker, take over a worktree the user made, or remove worktrees.
 
-## 3. Problems
+## 5. Problems
 
 If Slack stops answering (signed out, rate limited), log it once and keep ticking; do not retry in
 a loop within one tick. If a worker launch fails, log it and leave its note `status: new` for the
 user.
 
-## 4. Stop and report
+## 4. Back: stop away and report
 
-On `stop`, on the end time, or when the user says they are back:
+On `back`, `stop`, the end time, or when the user says they are back:
 
 ```sh
-lbaton away stop
+lbaton away stop           # watch mode stays on
+lbaton watch stop          # only for `stop`: also stop listening, and stop the timer
 ```
 
-Stop the timer. Then read `<vault>/lbaton/away.md` and `lbaton status`, and give the user a short
+Then read `<vault>/lbaton/away.md` and `lbaton status`, and give the user a short
 report: each worker started (what, where, auto or plan, and what it is waiting on: a draft PR to
 review, a plan to approve, a question, a gated command), items skipped and why, and anything left
-for them to decide. Then continue as the normal head: offering, not acting.
+for them to decide. Then continue as the normal head, watching if listening is still on: offering,
+not acting.

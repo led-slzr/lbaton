@@ -76,7 +76,7 @@ and a new worker for similar work names it as `parent`.
 | `slack_access` | `read` | `todo` also lets head mark a to-do done once its work is merged. Head never posts |
 | `away_mentions` | `investigate` | While away, mentions and DMs may start an investigate-only worker; `off` ignores them |
 | `away_max_workers` | `3` | Most new workers one away period may start |
-| `away_tick_minutes` | `15` | How often `/lbaton:listen` checks |
+| `tick_minutes` | `15` | How often `/lbaton:listen` checks, in watch and away mode |
 | `pm`, `github` | `off` | Later sources |
 
 `lbaton/intake/slack.md` lists every to-do head has dealt with: the decision, the worker it went

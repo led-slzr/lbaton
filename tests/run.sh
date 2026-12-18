@@ -222,8 +222,22 @@ has "away counts started workers" "$("$B" away status)" "workers_started=1"
 "$B" intake record slack N2 worker "two" "https://example.com/2" api--feat-from-slack >/dev/null
 has "intake decisions land in the away report" "$(cat "$L/away.md")" "slack: worker → api--feat-from-slack · two"
 has "status shows away mode" "$("$B" status)" "Away mode: listening until"
+has "away also turns on watch" "$("$B" status)" "Away mode"
+"$B" intake record slack W1 offered "offered one" "https://example.com/w1" >/dev/null
+"$B" intake record slack W2 offered "offered two" >/dev/null
+"$B" intake record slack W2 skip "offered two" >/dev/null
+is "pending lists undecided offers only" "$("$B" intake pending slack | grep -o 'id:W[0-9]*' | tr '\n' ' ')" "id:W1 "
+printf 'W1\t2099-01-02 00:00\tx\n' | "$B" intake unseen slack | grep -q W1; is "offered items are not offered again" "$?" "1"
+"$B" away stop >/dev/null
+has "after away, watch continues" "$("$B" watch status)" "watching"
+has "status shows watch mode" "$("$B" status)" "Watch mode: checking sources"
+"$B" watch stop >/dev/null; "$B" watch status >/dev/null 2>&1; is "watch stops" "$?" "3"
+"$B" watch start --session other >/dev/null 2>&1; is "watch only in the head session" "$?" "4"
+has "watch starts" "$("$B" watch start --session aw1)" "watching"
+has "watch checked returns previous" "$("$B" watch checked)" "previous=20"
 "$B" head unlock --session aw1 >/dev/null
 "$B" away status >/dev/null 2>&1; is "unlock ends away mode" "$?" "3"
+"$B" watch status >/dev/null 2>&1; is "unlock ends watch mode" "$?" "3"
 has "normal worker is not marked away" "$("$B" worker new --field work --repos api --branch feat/normal --path "$T/ws/api-lts/feat-normal" --scope n >/dev/null; cat "$L/workers/api--feat-normal.md")" "opened_while_away: no"
 "$B" worker archive api--feat-normal >/dev/null 2>&1; "$B" worker archive api--feat-from-slack >/dev/null 2>&1
 sed -i.bak -e 's/^slack: on/slack: off/' "$L/sources.md"; rm -f "$L/sources.md.bak"

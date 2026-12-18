@@ -55,7 +55,7 @@ Then, in a new session:
 | `/lbaton:head` | Triage each request, then reuse a worker or create one (LTS worktree + brief) and hand over. Also cleans up merged worktrees and their notes. |
 | `/lbaton:worker` | Runs in the worktree. Reads the brief, verifies it, then works with you. Starts on its own when the task is clear; plans with you first when it is not. |
 | `/lbaton:setup-vault` | Creates or adapts the vault: the `lbaton/` folder and a register of where each repo is on disk. |
-| `/lbaton:listen` | Away mode, a head tool. While you sleep or are out, head checks your sources on a timer, starts workers for clear work by itself within limits, and has a report ready when you are back. |
+| `/lbaton:listen` | A head tool that checks your sources on a timer. Watch mode (while you work) only offers new items between your messages; `away` mode (while you sleep or are out) starts workers for clear work by itself within limits, and reports when you are back. |
 | `/lbaton:status` | Read-only overview from any session: the head, every worker with its scope and worktree state, your own worktrees, and what looks finished. |
 | `/lbaton:critique-vault` | Read-only review of your notes: duplicates, contradictions, gaps, stale notes. Writes only when you ask. |
 | `/lbaton:sync-skills` | Links your own skills from `<vault>/lbaton/skills/` into the agent, so you edit them where your notes are. |
@@ -92,8 +92,9 @@ the messages you save for later. Each time head starts, it lists the to-dos it h
 with a proposal for each, and starts nothing until you pick. Only to-dos saved after you switched
 Slack on count, unless you ask head to go through the older ones. Head never posts in Slack.
 
-When you leave, run `/lbaton:listen` (or `/lbaton:listen until 07:30`) in the head session. Until
-then head checks every 15 minutes and acts on its own:
+While you work, `/lbaton:listen` in the head session checks every 15 minutes and offers new to-dos
+in that conversation as they arrive; you keep talking to head as usual, and nothing starts until you
+pick. When you leave, `/lbaton:listen away` (or `away until 07:30`) lets head act on its own:
 
 - your own to-dos with a clear code task get a worker that works and opens a **draft** pull request;
 - vague tasks, and anything touching production data, money or deploys, get a worker that only
@@ -101,7 +102,7 @@ then head checks every 15 minutes and acts on its own:
 - messages from other people that mention you can start an investigation, never code changes;
 - at most three new workers per away period, and nothing is merged, deployed, posted or approved.
 
-When you are back, `/lbaton:listen stop` gives the report: what was started, what each worker is
+When you are back, `/lbaton:listen back` gives the report and returns to watching: what was started, what each worker is
 waiting on, and what was skipped. The Mac has to stay awake (lid open) for the timer to run.
 
 ## Staying in control
