@@ -66,7 +66,8 @@ and a new worker for similar work names it as `parent`.
 
 ## The gate
 
-In head and worker sessions these need your approval: merging a pull request, pushing to a
+In head and worker sessions these need your approval, whether they are typed in the command or
+sit inside a local script the command runs (a wrapper `.sh`, `.js`, `.ts` or `.py`): merging a pull request, pushing to a
 protected branch or force-pushing, deploy commands (Railway, Vercel, Netlify, Fly, Wrangler,
 Firebase, CDK, Pulumi, Serverless), infrastructure changes (Terraform, kubectl, Helm), AWS calls
 that change services, package and image publishing, SQL clients and database migrations, and tools
@@ -84,7 +85,7 @@ just an action when it applies everywhere (`create-agendas`).
 To move a skill you already have into the vault, ask `/lbaton:sync-skills` to adopt it by name. A
 dated backup is kept under `lbaton/.backup/`.
 
-The five core skills ship with the plugin and are updated with it. Change their behaviour through
+The core skills ship with the plugin and are updated with it. Change their behaviour through
 `config.md`, not by editing them.
 
 ## Version control

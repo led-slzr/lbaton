@@ -6,7 +6,7 @@
 # notes, the head lock and skill links always have the same shape.
 
 set -u
-LBATON_VERSION="0.3.1"
+LBATON_VERSION="0.4.0"
 
 VAULT="${LBVAULT:-$HOME/lbvault}"
 L="$VAULT/lbaton"
@@ -389,6 +389,54 @@ cmd_unmanaged() {
   done
 }
 
+# One read-only overview: head lock, workers with their LTS state, and
+# worktrees the user made by hand. Never changes anything.
+lts_states() { # → "path<TAB>state text" for every worktree in every registered workspace
+  command -v lts >/dev/null 2>&1 || return 0
+  local ws
+  repos_list | while IFS=$'\t' read -r _ _ p; do dirname "$(expand_home "$p")"; done | sort -u |
+  while IFS= read -r ws; do
+    lts --dir "$ws" status --all --json 2>/dev/null | awk '
+      /^ *"path": / { p = $0; sub(/^ *"path": "/, "", p); sub(/",?$/, "", p) }
+      /^ *"text": / { t = $0; sub(/^ *"text": "/, "", t); sub(/",?$/, "", t); if (p != "") print p "\t" t; p = "" }'
+  done
+}
+
+cmd_status() {
+  need_vault
+  local states f p st name cleanup=0
+  states=$(lts_states)
+  # a mono-group member reports through its group folder; worktrees made by
+  # other tools outside the workspace have no LTS state at all
+  state_of() {
+    local r; r=$(printf '%s\n' "$states" | awk -F'\t' -v p="$1" -v g="$(dirname "$1")" '$1 == p { print $2; f = 1; exit } $1 == g { gs = $2 } END { if (!f && gs != "") print gs }')
+    if [ -n "$r" ]; then printf '%s' "$r"
+    elif printf '%s\n' "$states" | awk -F'\t' -v d="$(dirname "$(dirname "$1")")" 'index($1, d "/") == 1 { f = 1 } END { exit !f }'; then printf '?'
+    else printf 'outside LTS'; fi
+  }
+  echo "Head: $(if [ -f "$LOCK" ]; then printf 'session %s in %s, since %s%s' "$(lock_get session)" "$(lock_get cwd)" "$(lock_get started)" "$(lock_is_stale && echo ' (stale)')"; else echo none; fi)"
+  echo
+  echo "Workers:"
+  local n=0
+  for f in "$L/workers"/*.md; do
+    [ -f "$f" ] || continue; n=$((n + 1))
+    name=$(basename "$f" .md); p=$(expand_home "$(fm_get "$f" path)")
+    if [ -d "$p" ]; then st=$(state_of "$p"); [ -n "$st" ] || st="?"; else st="worktree gone"; fi
+    case "$st" in *merged*|"worktree gone") cleanup=$((cleanup + 1)); st="$st  <- cleanup candidate" ;; esac
+    printf '  %s  [%s, %s]  %s\n    %s\n' "$name" "$(fm_get "$f" status)" "$(fm_get "$f" autonomy)" "$st" "$(fm_get "$f" scope)"
+  done
+  [ "$n" -gt 0 ] || echo "  none"
+  echo
+  echo "Your own worktrees (no worker note):"
+  local um; um=$(cmd_unmanaged 2>/dev/null | awk -F'\t' 'NF >= 4 { print $1 "\t" $2 "\t" $3 "\t" $4 }')
+  if [ -z "$um" ]; then echo "  none"; else
+    printf '%s\n' "$um" | while IFS=$'\t' read -r fl rp br p; do
+      st=$(state_of "$p"); printf '  %s/%s  %s  %s\n' "$fl" "$rp" "$br" "${st:-?}"
+    done
+  fi
+  [ "$cleanup" = 0 ] || printf '\n%s worker(s) look finished; /lbaton:head can clean them up.\n' "$cleanup"
+}
+
 # Turn the worktree you are in into an lbaton worker: only ever run because
 # the user invoked the worker skill there.
 worker_adopt() {
@@ -672,14 +720,15 @@ EOF
 }
 
 # gate_match <command> → prints "what" when gated
-gate_match() {
+gate_match() { # command [noallow]
   local cmd="$1" what re IFS_old extra allow p
   allow=$(config_get gate_allow ""); extra=$(config_get gate "")
+  [ "${2:-}" = noallow ] && allow=""
   IFS_old=$IFS
   if [ -n "$allow" ]; then
     IFS=','; for p in $allow; do IFS=$IFS_old
       p=$(printf '%s' "$p" | sed 's/^ *//; s/ *$//'); [ -n "$p" ] || continue
-      if printf '%s' "$cmd" | grep -Eq -- "$p" 2>/dev/null; then return 1; fi
+      if printf '%s' "$cmd" | grep -Eq -- "$p" 2>/dev/null; then return 2; fi  # exempted by gate_allow
     done; IFS=$IFS_old
   fi
   while IFS=$'\t' read -r what re; do
@@ -697,9 +746,51 @@ EOF
   return 1
 }
 
+# Scripts a command runs: a deploy or a prod change hidden in a wrapper
+# script is invisible in the command text, so read the local script files the
+# command names. Simple NAME=value assignments in the same command (S=/tmp/x;
+# $S/run.sh) are expanded first. One level deep, at most 8 files of 512 KB.
+gate_scripts() { # command cwd → prints "what (in file)" when a script is gated
+  local cmd="$1" cwd="${2:-$PWD}" expanded tok f n=0 what a name val
+  expanded="$cmd"
+  while IFS= read -r a; do
+    [ -n "$a" ] || continue
+    name="${a%%=*}"; val="${a#*=}"
+    expanded=$(LB_S="$expanded" LB_N="$name" LB_V="$val" awk 'BEGIN {
+      s = ENVIRON["LB_S"]; n = ENVIRON["LB_N"]; v = ENVIRON["LB_V"]; out = ""
+      while ((i = index(s, "$")) > 0) {
+        out = out substr(s, 1, i-1); r = substr(s, i+1)
+        if (substr(r, 1, length(n)+2) == "{" n "}") { out = out v; s = substr(r, length(n)+3); continue }
+        if (substr(r, 1, length(n)) == n && substr(r, length(n)+1, 1) !~ /[A-Za-z0-9_]/) { out = out v; s = substr(r, length(n)+1); continue }
+        out = out "$"; s = r
+      }
+      printf "%s", out s }')
+  done <<EOF
+$(printf '%s\n' "$cmd" | grep -oE '(^|[;&| ])[A-Za-z_][A-Za-z0-9_]*=[^ ;&|"'"'"']+' | sed -E 's/^[;&| ]//')
+EOF
+  case "$expanded" in *"~/"*) expanded=$(printf '%s' "$expanded" | sed "s#~/#$HOME/#g") ;; esac
+  for tok in $(printf '%s' "$expanded" | tr ';&|()<>"\047\t' '         '); do
+    case "$tok" in */*|*.sh|*.bash|*.zsh|*.js|*.cjs|*.mjs|*.ts|*.py|*.rb) ;; *) continue ;; esac
+    case "$tok" in -*) continue ;; esac
+    f="$tok"; case "$f" in /*) ;; *) f="$cwd/$f" ;; esac
+    [ -f "$f" ] || continue
+    case "$f" in
+      *.sh|*.bash|*.zsh|*.js|*.cjs|*.mjs|*.ts|*.py|*.rb) ;;
+      *) [ "$(head -c 2 "$f" 2>/dev/null)" = "#!" ] || continue ;;
+    esac
+    [ "$(wc -c < "$f" | tr -d ' ')" -le 524288 ] || continue
+    n=$((n + 1)); [ "$n" -le 8 ] || break
+    if what=$(gate_match "$(cat "$f")" noallow); then
+      printf '%s (inside %s)' "$what" "$(basename "$f")"; return 0
+    fi
+  done
+  return 1
+}
+
 cmd_gate_check() {
-  local what
-  if what=$(gate_match "${1:-}"); then printf 'gated: %s\n' "$what"; return 4; fi
+  local what cmd="${1:-}"
+  what=$(gate_match "$cmd"); case $? in 0) printf 'gated: %s\n' "$what"; return 4 ;; 2) echo "ok (gate_allow)"; return 0 ;; esac
+  if what=$(gate_scripts "$cmd" "$PWD"); then printf 'gated: %s\n' "$what"; return 4; fi
   echo "ok"
 }
 
@@ -795,7 +886,8 @@ cmd_hook() {
       tool=$(hook_str tool_name)
       if [ "$tool" = Bash ]; then
         cmd=$(hook_str command)
-        what=$(gate_match "$cmd") || what=""
+        local rc; what=$(gate_match "$cmd"); rc=$?; [ "$rc" = 0 ] || what=""
+        [ -n "$what" ] || [ "$rc" = 2 ] || what=$(gate_scripts "$cmd" "$(hook_str cwd)") || what=""
         # a bare "git push" from a protected branch
         if [ -z "$what" ] && printf '%s' "$cmd" | grep -Eq '(^|[^a-z])git +push( |$)'; then
           local cwd br; cwd=$(hook_str cwd)
@@ -836,6 +928,7 @@ lbaton — internal helper called by the lbaton skills and hooks
   lbaton worker path [DIR]             the worker note for this worktree
   lbaton worker adopt --scope "…" [--session ID]   make the worktree you are in a worker
   lbaton unmanaged                     worktrees of registered repos that have no worker note
+  lbaton status                        read-only overview: head, workers with LTS state, own worktrees
   lbaton worker show <name>
   lbaton worker set <name> key=value … update frontmatter
   lbaton worker inbox <name> "text"    add a request from head
@@ -868,6 +961,7 @@ main() {
     head)        cmd_head "$@" ;;
     registry)    cmd_registry "$@" ;;
     unmanaged)   cmd_unmanaged "$@" ;;
+    status)      cmd_status "$@" ;;
     sync-skills) cmd_sync_skills "$@" ;;
     gate-check)  cmd_gate_check "$@" ;;
     hook)        cmd_hook "$@" ;;

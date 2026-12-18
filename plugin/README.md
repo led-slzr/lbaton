@@ -5,8 +5,8 @@ base and hands it to a worker session in its own LTS git worktree, with a writte
 that already cover an area are reused. Hooks keep one head at a time, re-identify sessions after a
 compaction, and ask you before a head or worker session deploys or changes live data.
 
-Skills: `/lbaton:head`, `/lbaton:worker`, `/lbaton:setup-vault`, `/lbaton:critique-vault`,
-`/lbaton:sync-skills`. The `lbaton` helper in `bin/` is on the session's PATH while the plugin is
+Skills: `/lbaton:head`, `/lbaton:worker`, `/lbaton:status`, `/lbaton:setup-vault`,
+`/lbaton:critique-vault`, `/lbaton:sync-skills`. The `lbaton` helper in `bin/` is on the session's PATH while the plugin is
 enabled.
 
 Requires the `lts` CLI v3.3+ on your PATH:

@@ -179,6 +179,24 @@ sed -i.bak -e 's|^gate:.*|gate: make +release, ./scripts/ship|' -e 's|^gate_allo
 sed -i.bak -e 's|^gate:.*|gate:|' -e 's|^gate_allow:.*|gate_allow:|' "$L/config.md"; rm -f "$L/config.md.bak"
 "$B" gate-check "make release" >/dev/null 2>&1; is "gate pattern removed" "$?" "0"
 
+# ---- gate: scripts a command runs ----
+mkdir -p "$T/scr"
+printf '#!/bin/sh\naws --profile p ecs execute-command --cluster c --task t --interactive --command "sh -c x"\n' > "$T/scr/run-chunked.sh"
+printf 'console.log("hi")\n' > "$T/scr/plain.js"
+printf '#!/bin/sh\necho tool runsql.cjs\n' > "$T/scr/runsql.cjs"
+has "wrapper script via a variable" "$("$B" gate-check "S=$T/scr; \$S/run-chunked.sh x.ts out execute")" "inside run-chunked.sh"
+has "wrapper script via \${VAR}" "$("$B" gate-check "S=$T/scr; bash \${S}/run-chunked.sh")" "inside run-chunked.sh"
+has "wrapper script by path" "$("$B" gate-check "$T/scr/run-chunked.sh")" "inside run-chunked.sh"
+is "plain script is fine" "$("$B" gate-check "node $T/scr/plain.js")" "ok"
+is "missing script is fine" "$("$B" gate-check "node $T/scr/nope.js")" "ok"
+sed -i.bak -e 's|^gate:.*|gate: runsql\\.cjs|' -e 's/^gate_allow:.*/gate_allow: ^[^;\&|]*runsql\\.cjs [^;\&|]*--dry-run[^;\&|]*$/' "$L/config.md"; rm -f "$L/config.md.bak"
+"$B" gate-check "node $T/scr/runsql.cjs core x.sql" >/dev/null 2>&1; is "config gate on a tool" "$?" "4"
+is "gate_allow also skips the script scan" "$("$B" gate-check "node $T/scr/runsql.cjs core x.sql --dry-run")" "ok (gate_allow)"
+"$B" gate-check "node $T/scr/runsql.cjs core x.sql --dry-run && gh pr merge 1" >/dev/null 2>&1; is "gate_allow cannot cover a chained command" "$?" "4"
+sed -i.bak -e 's|^gate:.*|gate:|' -e 's|^gate_allow:.*|gate_allow:|' "$L/config.md"; rm -f "$L/config.md.bak"
+out=$(printf '{"session_id":"zzz","cwd":"%s","tool_name":"Bash","tool_input":{"command":"S=%s; $S/run-chunked.sh"}}' "$T/ws/api-lts/fix-login" "$T/scr" | "$B" hook gate)
+has "hook gates a wrapper script" "$out" "inside run-chunked.sh"
+
 # ---- hooks ----
 hook() { printf '%s' "$2" | "$B" hook "$1"; }
 WT="$T/ws/api-lts/fix-login"
@@ -318,6 +336,12 @@ is "sections intact after adopt" "$(grep -c '^## ' "$AW")" "4"
 code 7 "adopt twice" "$B" worker adopt --cwd "$T/ws/api-lts/feat-manual" --scope s
 hasnt "unmanaged drops adopted worktrees" "$("$B" unmanaged)" "feat/manual"
 has "registry lists the adopted worker" "$(cat "$L/head.md")" "[[api--feat-manual]]"
+st=$("$B" status)
+has "status lists workers" "$st" "api--feat-manual  [active, auto]"
+has "status shows the head" "$st" "Head:"
+has "status has the own-worktrees section" "$st" "Your own worktrees (no worker note):"
+before=$(find "$L" -type f -exec cksum {} + | sort); "$B" status >/dev/null; after=$(find "$L" -type f -exec cksum {} + | sort)
+is "status changes nothing" "$before" "$after"
 
 code 2 "unknown command" "$B" nope
 has "help" "$("$B" help)" "lbaton worker new"

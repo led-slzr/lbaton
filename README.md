@@ -55,6 +55,7 @@ Then, in a new session:
 | `/lbaton:head` | Triage each request, then reuse a worker or create one (LTS worktree + brief) and hand over. Also cleans up merged worktrees and their notes. |
 | `/lbaton:worker` | Runs in the worktree. Reads the brief, verifies it, then works with you. Starts on its own when the task is clear; plans with you first when it is not. |
 | `/lbaton:setup-vault` | Creates or adapts the vault: the `lbaton/` folder and a register of where each repo is on disk. |
+| `/lbaton:status` | Read-only overview from any session: the head, every worker with its scope and worktree state, your own worktrees, and what looks finished. |
 | `/lbaton:critique-vault` | Read-only review of your notes: duplicates, contradictions, gaps, stale notes. Writes only when you ask. |
 | `/lbaton:sync-skills` | Links your own skills from `<vault>/lbaton/skills/` into the agent, so you edit them where your notes are. |
 
