@@ -6,7 +6,7 @@
 # notes, the head lock and skill links always have the same shape.
 
 set -u
-LBATON_VERSION="0.6.0"
+LBATON_VERSION="0.7.0"
 
 VAULT="${LBVAULT:-$HOME/lbvault}"
 L="$VAULT/lbaton"
@@ -882,12 +882,29 @@ cmd_hook() {
       if [ "$ROLE" = head ]; then
         touch "$LOCK"
         [ "$src" = startup ] && return 0
-        emit_context SessionStart "You are the lbaton head session (source: $src). Your state lives in the vault, not in this conversation: run \`lbaton workers\` and \`lbaton repos\` to reload it, and follow the lbaton head skill for every request."
+        local listen=""
+        if away_active; then listen=" Away mode is on until $(lock_get away_until): follow the lbaton listen skill, away rules."
+        elif watch_active; then listen=" Watch mode is on (/lbaton:listen): keep handling /lbaton:listen tick prompts, offering only."; fi
+        emit_context SessionStart "You are the lbaton head session (source: $src); the earlier conversation was reset on purpose to keep head fresh. Your state lives in the vault, not in this conversation: run \`lbaton workers\`, \`lbaton repos\` and \`lbaton intake pending slack\` to reload it, and follow the lbaton head skill for every request.$listen"
       elif [ "$ROLE" = worker ]; then
         emit_context SessionStart "This worktree belongs to an lbaton worker. Its brief, findings and inbox are in $WORKER_FILE — read that file before continuing, check the Inbox section for new requests from the head session, and follow the lbaton worker skill."
       fi ;;
     prompt)
       hook_role; [ "$ROLE" = head ] && touch "$LOCK"; return 0 ;;
+    pre-compact)
+      # For head, a compaction is the reset: everything durable is in the vault,
+      # so ask for a minimal summary and start the next stretch nearly fresh.
+      hook_role; [ "$ROLE" = head ] || return 0
+      cat <<'EOF'
+This is the lbaton head session. Its state (workers, register, intake, away report) lives in the
+vault and is reloaded from there after this compaction, so keep the summary minimal:
+- Do not restate worker lists, briefs, file contents, triage details or Slack messages.
+- Keep only what exists nowhere else: requests the user made that are not handed to a worker yet,
+  decisions the user stated in this conversation, and questions waiting for the user's answer.
+- Note whether /lbaton:listen is running and in which mode.
+A few lines is right; fewer is better.
+EOF
+      return 0 ;;
     session-end)
       local sid reason; sid=$(hook_str session_id); reason=$(hook_str reason)
       if [ -f "$LOCK" ] && [ -n "$sid" ] && [ "$(lock_get session)" = "$sid" ]; then
@@ -925,7 +942,7 @@ cmd_hook() {
         "$v/lbaton/"*) return 0 ;;
         "$v/"*) emit_decision ask "lbaton: $fp is one of the user's own notes. lbaton sessions write only under $v/lbaton/ unless the user asked for this change." ;;
       esac ;;
-    *) EXIT_CODE=2 die "usage: lbaton hook session-start|prompt|session-end|gate|vault-write" ;;
+    *) EXIT_CODE=2 die "usage: lbaton hook session-start|prompt|pre-compact|session-end|gate|vault-write" ;;
   esac
   return 0
 }

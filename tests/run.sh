@@ -243,6 +243,12 @@ has "normal worker is not marked away" "$("$B" worker new --field work --repos a
 sed -i.bak -e 's/^slack: on/slack: off/' "$L/sources.md"; rm -f "$L/sources.md.bak"
 "$B" head lock --session A --cwd "$T/ws" >/dev/null   # the hook tests below expect head A
 
+# ---- pre-compact ----
+out=$(printf '{"session_id":"A","cwd":"%s","trigger":"auto"}' "$T/ws" | "$B" hook pre-compact)
+has "head compaction asks for a minimal summary" "$out" "keep the summary minimal"
+out=$(printf '{"session_id":"nobody","cwd":"%s","trigger":"auto"}' "/tmp" | "$B" hook pre-compact)
+is "other sessions compact normally" "$out" ""
+
 # ---- hooks ----
 hook() { printf '%s' "$2" | "$B" hook "$1"; }
 WT="$T/ws/api-lts/fix-login"
